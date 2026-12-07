@@ -27,6 +27,7 @@ from .models import (
     MapRegionResult,
     MarketingCampaignName,
     MusicCatalogEntry,
+    ObjectiveProgressResult,
     ParkSummaryResult,
     PathCatalogResult,
     PathConnectionsResult,
@@ -235,6 +236,9 @@ class AsyncOpenRCT2Client:
     # --- Park, Finances, Research & Marketing ---
     async def get_park_summary(self) -> ParkSummaryResult:
         return await self._call_model(ParkSummaryResult, "get_park_summary")
+
+    async def get_objective_progress(self) -> ObjectiveProgressResult:
+        return await self._call_model(ObjectiveProgressResult, "get_objective_progress")
 
     async def get_finances(self) -> FinancesResult:
         return await self._call_model(FinancesResult, "get_finances")

@@ -163,12 +163,48 @@ class WeatherSummary(BridgeModel):
     next_temperature: int
 
 
+class ObjectiveCoasterStatus(BridgeModel):
+    ride_id: int
+    name: str
+    status: str
+    excitement: int
+    length: int
+    qualifies: bool
+    reason: str | None = None
+
+
+class ObjectiveProgressResult(BridgeModel):
+    scenario_name: str
+    scenario_status: str
+    objective_type: str
+    summary: str
+    current_value: int
+    target_value: int
+    remaining: int
+    percent_complete: int
+    has_deadline: bool
+    deadline_year: int | None = None
+    months_remaining: int | None = None
+    urgency: str
+    park_rating: int
+    min_required_rating: int | None = None
+    rating_ok: bool
+    suggested_guest_maximum: int | None = None
+    soft_cap_gap: int | None = None
+    bank_loan: int | None = None
+    loan_repaid: bool | None = None
+    qualifying_coasters: list[ObjectiveCoasterStatus] | None = None
+    non_qualifying_coasters: list[ObjectiveCoasterStatus] | None = None
+    recommended_actions: list[str] = Field(default_factory=list)
+
+
 class ParkSummaryResult(BridgeModel):
     park_name: str
     scenario_name: str
     scenario_details: str
     scenario_status: str
     objective: ScenarioObjectiveInfo
+    objective_progress: ObjectiveProgressResult | None = None
     date: GameDateInfo
     cash: int
     bank_loan: int
