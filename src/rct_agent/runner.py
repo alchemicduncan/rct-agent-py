@@ -339,7 +339,9 @@ def _build_turn_prompt(
             "Water rides, and custom smaller tracked rides like Go-Karts/Mini Golf/Car Ride/Observation Tower/Maze via `rct-specialty-rides`!) "
             "alongside custom coasters. "
             "(4) Whenever `undecorated_rides` is non-empty (within budget, or freely in `no_money` parks), include 1-2 "
-            "biome-matched theming actions (`decorate_ride`, `place_scenery_batch`, `paint_surface`, `place_wall_line`)!"
+            "biome-matched theming actions (`decorate_ride`, `place_scenery_batch`, `paint_surface`, `place_wall`) — "
+            "and never leave abrupt unframed terrain patches (blend natural transitions with intermediate textures/foliage, "
+            "or frame crisp edges with walls/hedges/fences/archways)!"
         )
     return (
         f"{prefix}Turn {turn}: Check updated park state in parallel (`get_park_summary`, `get_objective_progress`, "
