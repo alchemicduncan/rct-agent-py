@@ -20,8 +20,10 @@ from .models import (
     GameStatusResult,
     GuestInfo,
     GuestSummaryResult,
+    HeadlessRunSummary,
     MapOverviewResult,
     MapRegionResult,
+    ObjectiveProgressResult,
     ParkSummaryResult,
     PathCatalogResult,
     PathConnectionsResult,
@@ -36,6 +38,15 @@ from .models import (
     StepSimulationResult,
     SurfaceCatalogResult,
     TrackSegmentInfo,
+)
+from .scenarios import (
+    HeadlessOpenRCT2Session,
+    OpenRCT2Paths,
+    ScenarioInfo,
+    ScenarioResolutionError,
+    detect_openrct2_paths,
+    discover_scenarios,
+    resolve_scenario,
 )
 
 __all__ = [
@@ -56,9 +67,13 @@ __all__ = [
     "GameStatusResult",
     "GuestInfo",
     "GuestSummaryResult",
+    "HeadlessOpenRCT2Session",
+    "HeadlessRunSummary",
     "MapOverviewResult",
     "MapRegionResult",
+    "ObjectiveProgressResult",
     "OpenRCT2Client",
+    "OpenRCT2Paths",
     "OpenRCT2RpcError",
     "ParkSummaryResult",
     "PathCatalogResult",
@@ -68,6 +83,8 @@ __all__ = [
     "RideCatalogEntry",
     "RideDetailsResult",
     "RideSummary",
+    "ScenarioInfo",
+    "ScenarioResolutionError",
     "SceneryBatchResult",
     "SceneryCatalogEntry",
     "StaffMemberInfo",
@@ -76,4 +93,7 @@ __all__ = [
     "TrackSegmentInfo",
     "build_agy_tools",
     "build_mcp_server_config",
+    "detect_openrct2_paths",
+    "discover_scenarios",
+    "resolve_scenario",
 ]

@@ -77,6 +77,7 @@ class GameStatusResult(BridgeModel):
     has_ui: bool
     date: GameDateInfo
     scenario_status: str
+    park_rating_warning_days: int | None = None
     bridge: BridgeConfigState
 
 
@@ -188,6 +189,7 @@ class ObjectiveProgressResult(BridgeModel):
     urgency: str
     park_rating: int
     park_rating_health: str | None = None
+    park_rating_warning_days: int | None = None
     min_required_rating: int | None = None
     rating_ok: bool
     suggested_guest_maximum: int | None = None
@@ -663,8 +665,31 @@ class StepSimulationResult(BridgeModel):
     days_advanced: int
     paused: bool
     game_speed: int
+    scenario_status: str | None = None
+    stopped_by_scenario_end: bool | None = None
     park_summary: ParkSummaryResult
     events: list[GameEventRecord] = Field(default_factory=list)
+
+
+class HeadlessRunSummary(BridgeModel):
+    scenario_name: str
+    scenario_path: str
+    outcome: Literal["won", "lost", "max_turns", "interrupted", "process_exited"]
+    scenario_status: str
+    objective_type: str = ""
+    objective_summary: str = ""
+    turns: int = 0
+    elapsed_seconds: float = 0.0
+    final_date: GameDateInfo | None = None
+    park_rating: int | None = None
+    guests: int | None = None
+    cash: int | None = None
+    bank_loan: int | None = None
+    park_value: int | None = None
+    company_value: int | None = None
+    num_rides: int | None = None
+    save_path: str | None = None
+    report_path: str | None = None
 
 
 class FootpathLineStep(BridgeModel):
