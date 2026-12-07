@@ -26,6 +26,7 @@ from .scenarios import (
     ScenarioInfo,
     ScenarioResolutionError,
     discover_scenarios,
+    render_park_screenshot,
     resolve_scenario,
     slugify,
 )
@@ -194,7 +195,9 @@ def _collect_turn_snapshot(
 
     try:
         hyg = client.call_raw("audit_park_hygiene", timeout=3.0)
+        undec = hyg.get("undecorated_rides") or []
         snapshot["hygiene"] = {
+            "scenery_tiles": hyg.get("scenery_tile_count", 0),
             "stranded_paths": len(hyg.get("stranded_path_tiles") or []),
             "orphan_queues": len(hyg.get("orphan_queue_tiles") or []),
             "dead_ends": len(hyg.get("dead_end_stubs") or []),
@@ -202,6 +205,7 @@ def _collect_turn_snapshot(
             "trapping_banners": len(hyg.get("trapping_banners") or []),
             "unconnected_rides": (hyg.get("unconnected_rides") or [])[:10],
             "closed_empty_rides": (hyg.get("closed_empty_rides") or [])[:10],
+            "undecorated_rides": undec[:6],
         }
     except Exception:
         pass
@@ -263,9 +267,9 @@ def _build_turn_prompt(
         if live_snapshot:
             return (
                 f"{prefix}Turn {turn}: Using the pre-fetched snapshot above, inspect `list_available_rides` "
-                "(and `list_scenery_groups` only if decorating), apply the relevant `rct-*` skill best practices, "
-                "and immediately execute 4-6 concrete, budget-safe improvements advancing the scenario objective "
-                "while keeping Park Rating >= 800!"
+                "and `list_scenery_groups`, apply the relevant `rct-*` skill best practices, and immediately "
+                "execute 4-6 concrete, budget-safe improvements advancing the scenario objective while keeping "
+                "Park Rating >= 800 and theming rides/plazas to match the scenario biome!"
             )
         return (
             f"{prefix}Turn {turn}: Inspect the live park in parallel (`get_park_summary`, `get_objective_progress`, "
@@ -278,7 +282,10 @@ def _build_turn_prompt(
         return (
             f"{prefix}Turn {turn}: Using the pre-fetched snapshot above, keep Park Rating high (800–999 — if < 750 "
             "or warning_days > 0, fix rating causes FIRST!) and jump STRAIGHT into executing 4-6 concrete, "
-            "budget-safe improvements in parallel/batches that actively advance the scenario objective."
+            "budget-safe improvements in parallel/batches that actively advance the scenario objective. Whenever "
+            "`undecorated_rides` is non-empty (and budget allows, or freely in `no_money` parks), include 1-2 "
+            "biome-matched theming actions (`decorate_ride`, `place_scenery_batch`, `paint_surface`, `place_wall_line`) "
+            "so the park looks lush and earns Excitement + Most Beautiful Park bonuses!"
         )
     return (
         f"{prefix}Turn {turn}: Check updated park state in parallel (`get_park_summary`, `get_objective_progress`, "
@@ -509,6 +516,7 @@ def _build_run_summary(
     )
 
     save_path_str: str | None = None
+    screenshot_path_str: str | None = None
     report_path_str: str | None = None
     if save_results and save_dir is not None:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
@@ -517,6 +525,9 @@ def _build_run_summary(
             exported = session.export_save(client, save_dir, stem)
             if exported is not None:
                 save_path_str = str(exported)
+                rendered = render_park_screenshot(exported, save_dir / f"{stem}-overview.png")
+                if rendered is not None:
+                    screenshot_path_str = str(rendered)
 
         summary = HeadlessRunSummary(
             scenario_name=sc_name,
@@ -536,6 +547,7 @@ def _build_run_summary(
             company_value=park_data.get("company_value"),
             num_rides=park_data.get("num_rides"),
             save_path=save_path_str,
+            screenshot_path=screenshot_path_str,
         )
         save_dir.mkdir(parents=True, exist_ok=True)
         report_path = save_dir / f"{stem}.json"
@@ -598,6 +610,8 @@ def _print_final_banner(summary: HeadlessRunSummary) -> None:
     )
     if summary.save_path:
         print(f"  Saved Park   : {summary.save_path}", flush=True)
+    if summary.screenshot_path:
+        print(f"  Overview PNG : {summary.screenshot_path}", flush=True)
     if summary.report_path:
         print(f"  JSON Report  : {summary.report_path}", flush=True)
     print("=" * 68 + "\n", flush=True)

@@ -689,6 +689,7 @@ class HeadlessRunSummary(BridgeModel):
     company_value: int | None = None
     num_rides: int | None = None
     save_path: str | None = None
+    screenshot_path: str | None = None
     report_path: str | None = None
 
 

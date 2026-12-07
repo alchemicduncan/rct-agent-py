@@ -46,6 +46,7 @@ from .scenarios import (
     ScenarioResolutionError,
     detect_openrct2_paths,
     discover_scenarios,
+    render_park_screenshot,
     resolve_scenario,
 )
 
@@ -95,5 +96,6 @@ __all__ = [
     "build_mcp_server_config",
     "detect_openrct2_paths",
     "discover_scenarios",
+    "render_park_screenshot",
     "resolve_scenario",
 ]

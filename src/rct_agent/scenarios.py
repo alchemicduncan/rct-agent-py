@@ -683,3 +683,58 @@ class HeadlessOpenRCT2Session:
             return text[-max_chars:]
         except OSError:
             return ""
+
+
+def render_park_screenshot(
+    park_path: Path,
+    output_png: Path,
+    *,
+    zoom: int = 2,
+    rotation: int = 0,
+    weather: int = 1,
+    timeout: float = 30.0,
+) -> Path | None:
+    """Render a giant full-park PNG overview of a saved `.park` file using OpenRCT2's screenshot CLI."""
+    if not park_path.is_file():
+        return None
+
+    candidates: list[Path] = []
+    if os.environ.get("OPENRCT2_GUI_BIN"):
+        candidates.append(Path(os.environ["OPENRCT2_GUI_BIN"]).expanduser())
+    candidates.append(Path("/Applications/OpenRCT2.app/Contents/MacOS/OpenRCT2"))
+    for root in _workspace_roots():
+        candidates.append(root / "OpenRCT2" / "build" / "OpenRCT2.app" / "Contents" / "MacOS" / "OpenRCT2")
+    found = shutil.which("openrct2")
+    if found:
+        candidates.append(Path(found))
+
+    binary = next((c for c in candidates if c.is_file()), None)
+    if binary is None:
+        return None
+
+    output_png.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(binary),
+        "screenshot",
+        str(park_path),
+        str(output_png),
+        "giant",
+        str(max(0, zoom)),
+        str(rotation & 3),
+        f"--weather={weather}",
+    ]
+    try:
+        res = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+        if res.returncode == 0 and output_png.is_file() and output_png.stat().st_size > 0:
+            return output_png
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+

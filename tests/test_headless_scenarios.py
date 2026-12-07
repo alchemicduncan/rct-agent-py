@@ -23,6 +23,7 @@ from rct_agent.scenarios import (
     ScenarioResolutionError,
     discover_scenarios,
     parse_scenarios_idx,
+    render_park_screenshot,
     resolve_scenario,
 )
 
@@ -361,12 +362,24 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
                 )
                 assert open_try["ok"] is False
 
-            # Verify pre-fetched compact snapshot runs cleanly in milliseconds
+            # Verify pre-fetched compact snapshot runs cleanly in milliseconds & reports scenery metrics
             snap_json = _collect_turn_snapshot(client, include_map_overview=True)
             assert snap_json is not None
             snap = json.loads(snap_json)
             assert snap["scenario"]
             assert "objective" in snap and "hygiene" in snap and "map" in snap
+            assert "scenery_tiles" in snap["hygiene"]
+            assert "undecorated_rides" in snap["hygiene"]
+
+            # Verify decorate_ride auto-detects biome cleanly
+            if avail.get("rides") and spot.get("candidates"):
+                dec = client.call_raw(
+                    "decorate_ride",
+                    {"ride_id": built["ride_id"], "density": "light"},
+                    timeout=10.0,
+                )
+                assert dec["ok"] is True
+                assert dec.get("detected_biome") in ("temperate", "desert", "snow")
 
             step = client.call_raw(
                 "step_simulation",
@@ -381,6 +394,11 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
             assert exported is not None
             assert exported.is_file()
             assert exported.stat().st_size > 100
+
+            rendered = render_park_screenshot(exported, tmp_path / "smoke-overview.png")
+            if rendered is not None:
+                assert rendered.is_file()
+                assert rendered.stat().st_size > 1000
         finally:
             client.close()
     finally:
