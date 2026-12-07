@@ -372,7 +372,7 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
             assert "scenery_tiles" in snap["hygiene"]
             assert "undecorated_rides" in snap["hygiene"]
 
-            # Verify decorate_ride auto-detects biome cleanly
+            # Verify decorate_ride auto-detects biome cleanly & build_themed_structure places real walls
             if avail.get("rides") and spot.get("candidates"):
                 dec = client.call_raw(
                     "decorate_ride",
@@ -381,6 +381,30 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
                 )
                 assert dec["ok"] is True
                 assert dec.get("detected_biome") in ("temperate", "desert", "snow")
+
+            bldg_spot = client.call_raw(
+                "find_buildable_area", {"width": 4, "height": 4, "flat_only": True, "near_path": False, "limit": 2}
+            )
+            if bldg_spot.get("candidates"):
+                bc = bldg_spot["candidates"][0]
+                bldg = client.call_raw(
+                    "build_themed_structure",
+                    {
+                        "kind": "landmark_building",
+                        "x1": bc["tile_x"],
+                        "y1": bc["tile_y"],
+                        "x2": bc["tile_x"] + 2,
+                        "y2": bc["tile_y"] + 2,
+                        "height_tiers": 2,
+                    },
+                    timeout=10.0,
+                )
+                assert bldg["ok"] is True
+                assert bldg["walls_placed"] >= 8
+
+            snap_after = json.loads(_collect_turn_snapshot(client) or "{}")
+            assert "wall_tiles" in snap_after.get("hygiene", {})
+            assert "unhoused_stations" in snap_after.get("hygiene", {})
 
             step = client.call_raw(
                 "step_simulation",

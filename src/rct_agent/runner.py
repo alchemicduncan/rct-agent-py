@@ -246,8 +246,10 @@ def _collect_turn_snapshot(
     try:
         hyg = client.call_raw("audit_park_hygiene", timeout=3.0)
         undec = hyg.get("undecorated_rides") or []
+        unhoused = hyg.get("unhoused_stations") or []
         snapshot["hygiene"] = {
             "scenery_tiles": hyg.get("scenery_tile_count", 0),
+            "wall_tiles": hyg.get("wall_tile_count", 0),
             "stranded_paths": len(hyg.get("stranded_path_tiles") or []),
             "orphan_queues": len(hyg.get("orphan_queue_tiles") or []),
             "dead_ends": len(hyg.get("dead_end_stubs") or []),
@@ -256,6 +258,7 @@ def _collect_turn_snapshot(
             "unconnected_rides": (hyg.get("unconnected_rides") or [])[:10],
             "closed_empty_rides": (hyg.get("closed_empty_rides") or [])[:10],
             "undecorated_rides": undec[:6],
+            "unhoused_stations": unhoused[:6],
         }
     except Exception:
         pass
@@ -338,10 +341,11 @@ def _build_turn_prompt(
             "weaving in `missing_categories` and `unbuilt_specialty_rides` (Transport rides like Miniature Railway/Monorail/Chairlift, "
             "Water rides, and custom smaller tracked rides like Go-Karts/Mini Golf/Car Ride/Observation Tower/Maze via `rct-specialty-rides`!) "
             "alongside custom coasters. "
-            "(4) Whenever `undecorated_rides` is non-empty (within budget, or freely in `no_money` parks), include 1-2 "
-            "biome-matched theming actions (`decorate_ride`, `place_scenery_batch`, `paint_surface`, `place_wall`) — "
-            "and never leave abrupt unframed terrain patches (blend natural transitions with intermediate textures/foliage, "
-            "or frame crisp edges with walls/hedges/fences/archways)!"
+            "(4) Whenever `undecorated_rides` or `unhoused_stations` is non-empty (or `wall_tiles` is low — within budget, "
+            "or freely in `no_money` parks), include 1-2 theming & architecture actions: build custom station houses "
+            "(`build_station_building`), food-court pavilions / zone entrance gateways / landmark buildings / courtyard walls "
+            "(`build_themed_structure`), and biome-matched landscaping (`decorate_ride`, `place_scenery_batch`, `paint_surface`) — "
+            "and never leave abrupt unframed terrain patches!"
         )
     return (
         f"{prefix}Turn {turn}: Check updated park state in parallel (`get_park_summary`, `get_objective_progress`, "
