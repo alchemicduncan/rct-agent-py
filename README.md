@@ -19,11 +19,12 @@ uv run rct-agent-play --backend agy-cli --interval 3
 uv run rct-agent-play --list-scenarios
 uv run rct-agent-play --list-scenarios --filter "forest"
 
-# Headless mode: launch an isolated scenario and play until WIN (exit 0) or LOSS (exit 2)
-uv run rct-agent-play --headless --scenario "Forest Frontiers" --game-speed 2
+# Headless mode (default stepped cadence: pauses during turns, advances 7 in-game days/turn @ 8x = ~4.3 turns/month!)
+uv run rct-agent-play --headless --scenario "Forest Frontiers"
 
-# Stepped headless mode (pause during LLM turns, fast-forward N in-game days between turns)
-uv run rct-agent-play --headless --scenario "Crazy Castle" --step-days 15 --game-speed 4
+# Customize headless cadence (e.g., 5 days/turn for ~6 turns/month, or 0 for continuous real-time)
+uv run rct-agent-play --headless --scenario "Arid Heights" --step-days 5 --game-speed 4
+uv run rct-agent-play --headless --scenario "Crazy Castle" --step-days 0 --game-speed 2
 ```
 
 Each headless run automatically saves the final `.park` file and a JSON scorecard report under `runs/headless/` (configurable via `--save-dir` or disabled with `--no-save`).

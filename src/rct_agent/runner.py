@@ -99,19 +99,32 @@ def _build_turn_prompt(
     *,
     headless: bool = False,
     scenario_name: str | None = None,
+    step_days: int = 0,
 ) -> str:
     prefix = ""
     if is_first_agy_turn:
         prefix = f"{DEFAULT_SYSTEM_INSTRUCTIONS}\n\n"
     if headless:
         sc_label = f" '{scenario_name}'" if scenario_name else ""
-        prefix += (
-            f"HEADLESS SCENARIO MODE{sc_label}: Running headless (no GUI/viewport — NEVER call `capture_view` "
-            "or `move_camera`). This session ends automatically as soon as the scenario is WON (`completed`) "
-            "or LOST (`failed`). Focus relentlessly on winning the scenario objective while keeping Park Rating "
-            "high (800–999). Time control is enabled: you may use `set_speed` (1=1x, 2=2x, 3=4x, 4=8x) — e.g. "
-            "1–2 while actively building, or 3–4 once your park is healthy and waiting for guests/cash/deadline.\n\n"
-        )
+        if step_days > 0:
+            prefix += (
+                f"STEPPED HEADLESS SCENARIO MODE{sc_label}: Running headless (no GUI/viewport — NEVER call "
+                "`capture_view` or `move_camera`). The game is PAUSED during your turn (building while paused is "
+                f"enabled) and automatically advances {step_days} in-game days after your turn (or 3 days if Park "
+                "Rating < 750), stopping immediately on WIN (`completed`) or LOSS (`failed`). Do NOT call "
+                "`set_paused`, `set_speed`, or `step_simulation` — focus on 2-4 crisp, high-impact improvements "
+                "per turn while keeping Park Rating 800–999 and ensuring every opened ride is reachable from the "
+                "park entrance.\n\n"
+            )
+        else:
+            prefix += (
+                f"HEADLESS SCENARIO MODE{sc_label}: Running headless (no GUI/viewport — NEVER call `capture_view` "
+                "or `move_camera`). This session ends automatically as soon as the scenario is WON (`completed`) "
+                "or LOST (`failed`). Focus relentlessly on winning the scenario objective while keeping Park Rating "
+                "high (800–999) and ensuring every opened ride is reachable from the park entrance. Time control is "
+                "enabled: use `set_speed(1)` while building or rescuing rating, and `set_speed(2)` or `3` only when "
+                "your park is healthy and stable.\n\n"
+            )
     if handoff_note:
         prefix += f"Previous session handoff summary: {handoff_note}\n\n"
 
@@ -460,17 +473,19 @@ async def _wait_between_turns(
     step_days: int,
     game_speed: int,
     stop_on_scenario_end: bool,
+    rescue_mode: bool = False,
 ) -> tuple[Literal["won", "lost", "process_exited"] | None, str]:
     """Wait or step simulation between turns, exiting early the instant a scenario wins/fails."""
     if step_days > 0:
         if session is not None and not session.is_alive():
             return "process_exited", "unknown"
+        effective_days = min(step_days, 3) if rescue_mode else step_days
         try:
             step_res = await asyncio.to_thread(
                 client.call_raw,
                 "step_simulation",
                 {
-                    "days": step_days,
+                    "days": effective_days,
                     "speed": game_speed,
                     "pause_after": True,
                     "stop_on_scenario_end": stop_on_scenario_end,
@@ -480,9 +495,13 @@ async def _wait_between_turns(
             sc_status = step_res.get("scenario_status") or (step_res.get("park_summary") or {}).get(
                 "scenario_status", "inProgress"
             )
+            park_after = step_res.get("park_summary") or {}
+            rescue_tag = " [rescue cadence]" if rescue_mode and effective_days < step_days else ""
             print(
-                f"[rct-agent] Stepped {step_res.get('days_advanced', 0)}d "
-                f"({step_res.get('ticks_advanced', 0)} ticks) -> status={sc_status}",
+                f"[rct-agent] Stepped {step_res.get('days_advanced', 0)}d{rescue_tag} "
+                f"-> date={_format_date(park_after.get('date'))} | "
+                f"guests={park_after.get('guests', '?')} | rating={park_after.get('park_rating', '?')} | "
+                f"status={sc_status}",
                 flush=True,
             )
             if stop_on_scenario_end:
@@ -552,8 +571,9 @@ async def run_realtime_loop(
     )
 
     mode_label = f"headless ({scenario.name})" if is_headless and scenario else "live"
+    cadence_label = f"step={step_days}d @ speed={game_speed}" if step_days > 0 else f"continuous @ speed={game_speed}, interval={interval_seconds}s"
     print(
-        f"[rct-agent] Mode: {mode_label} | Backend: {chosen} | Bridge: {host}:{effective_port}",
+        f"[rct-agent] Mode: {mode_label} ({cadence_label}) | Backend: {chosen} | Bridge: {host}:{effective_port}",
         flush=True,
     )
     if is_headless and chosen == "agy-cli" and effective_port != 9876:
@@ -599,6 +619,9 @@ async def run_realtime_loop(
                 client.call_raw("set_paused", {"paused": True, "allow_build_while_paused": True}, timeout=3.0)
             except Exception:
                 pass
+
+    if is_headless and step_days > 0:
+        await _prepare_stepped_turn()
 
     try:
         if chosen == "agy-cli":
@@ -662,12 +685,14 @@ async def run_realtime_loop(
                     handoff_note=last_handoff if is_fresh else None,
                     headless=is_headless,
                     scenario_name=scenario_name,
+                    step_days=step_days,
                 )
                 print(
                     f"\n[rct-agent] === Turn {turn} (agy-cli, bridge={bridge_mode}, "
                     f"date={_format_date(status.get('date'))}, status={last_scenario_status}) ===",
                     flush=True,
                 )
+                turn_t0 = time.monotonic()
                 cli_res, report = await _run_agy_cli_turn(
                     prompt=prompt,
                     conversation_id=active_conv_id,
@@ -678,11 +703,12 @@ async def run_realtime_loop(
                     host=host,
                     user_data_path=effective_user_data,
                 )
+                turn_elapsed = time.monotonic() - turn_t0
                 if cli_res.conversation_id:
                     active_conv_id = cli_res.conversation_id
                 turns_in_conv += 1
 
-                dur = f"{cli_res.duration_seconds:.1f}s" if cli_res.duration_seconds else "?"
+                dur = f"{turn_elapsed:.1f}s"
                 if report:
                     last_handoff = (
                         f"Rating={report.park_rating}, Cash={report.cash}, Guests={report.guests}. "
@@ -694,10 +720,14 @@ async def run_realtime_loop(
                     print(f"[rct-agent] Turn {turn} done in {dur}: {cli_res.response}", flush=True)
 
                 # Re-check win/loss immediately after the agent's actions
+                rescue_mode = False
                 if effective_stop:
                     try:
                         post_status = client.call_raw("get_game_status", timeout=3.0)
                         last_scenario_status = post_status.get("scenario_status", last_scenario_status)
+                        warn_days = post_status.get("park_rating_warning_days") or 0
+                        if warn_days > 0 or (report is not None and 0 < report.park_rating < 750):
+                            rescue_mode = True
                         terminal = classify_scenario_outcome(last_scenario_status)
                         if terminal is not None:
                             final_outcome = terminal
@@ -715,6 +745,7 @@ async def run_realtime_loop(
                         step_days=step_days,
                         game_speed=game_speed,
                         stop_on_scenario_end=effective_stop,
+                        rescue_mode=rescue_mode,
                     )
                     if wait_outcome is not None:
                         final_outcome = wait_outcome
@@ -801,24 +832,33 @@ async def run_realtime_loop(
                         bridge_mode,
                         headless=is_headless,
                         scenario_name=scenario_name,
+                        step_days=step_days,
                     )
                     print(
                         f"\n[rct-agent] === Turn {turn} (sdk, bridge={bridge_mode}, "
                         f"date={_format_date(status.get('date'))}, status={last_scenario_status}) ===",
                         flush=True,
                     )
+                    turn_t0 = time.monotonic()
                     response = await agent.chat(prompt)
+                    turn_elapsed = time.monotonic() - turn_t0
                     raw_report = await response.structured_output()
+                    report: AgentTurnReport | None = None
                     if raw_report:
                         report = AgentTurnReport.model_validate(raw_report)
+                        print(f"[rct-agent] Turn {turn} done in {turn_elapsed:.1f}s:", flush=True)
                         print(report.model_dump_json(indent=2), flush=True)
                     else:
-                        print(f"[rct-agent] Response: {await response.text()}", flush=True)
+                        print(f"[rct-agent] Turn {turn} done in {turn_elapsed:.1f}s: {await response.text()}", flush=True)
 
+                    rescue_mode = False
                     if effective_stop:
                         try:
                             post_status = client.call_raw("get_game_status", timeout=3.0)
                             last_scenario_status = post_status.get("scenario_status", last_scenario_status)
+                            warn_days = post_status.get("park_rating_warning_days") or 0
+                            if warn_days > 0 or (report is not None and 0 < report.park_rating < 750):
+                                rescue_mode = True
                             terminal = classify_scenario_outcome(last_scenario_status)
                             if terminal is not None:
                                 final_outcome = terminal
@@ -836,6 +876,7 @@ async def run_realtime_loop(
                             step_days=step_days,
                             game_speed=game_speed,
                             stop_on_scenario_end=effective_stop,
+                            rescue_mode=rescue_mode,
                         )
                         if wait_outcome is not None:
                             final_outcome = wait_outcome
@@ -934,16 +975,16 @@ def main() -> None:
     headless_group.add_argument(
         "--game-speed",
         type=int,
-        default=2,
+        default=None,
         choices=range(1, 9),
         metavar="1..8",
-        help="Initial OpenRCT2 speed in headless mode: 1=1x, 2=2x (default), 3=4x, 4=8x, 5..8=hyper",
+        help="OpenRCT2 speed in headless mode: 1=1x, 2=2x, 3=4x, 4=8x, 5..8=hyper (default: 4 when stepped, 2 when continuous)",
     )
     headless_group.add_argument(
         "--step-days",
         type=int,
-        default=0,
-        help="Optional stepped headless mode: pause during agent turns and advance N in-game days between turns (0 = continuous real-time, default: 0)",
+        default=None,
+        help="Stepped headless cadence: pause during agent turns and advance N in-game days between turns (default: 7 in headless = ~4.3 turns/month; set 0 for continuous real-time)",
     )
     headless_group.add_argument(
         "--allow-early-completion",
@@ -1048,6 +1089,12 @@ def main() -> None:
         )
 
     use_headless = bool(args.headless or args.scenario)
+    effective_step_days = (
+        max(0, args.step_days) if args.step_days is not None else (7 if use_headless else 0)
+    )
+    effective_game_speed = (
+        args.game_speed if args.game_speed is not None else (4 if effective_step_days > 0 else 2)
+    )
     headless_session: HeadlessOpenRCT2Session | None = None
     resolved_scenario: ScenarioInfo | None = None
     save_dir = Path(args.save_dir).expanduser() if args.save_dir else None
@@ -1079,7 +1126,7 @@ def main() -> None:
             openrct2_bin=args.openrct2_bin,
             plugin_bundle=args.plugin_bundle,
             allow_early_completion=args.allow_early_completion,
-            initial_speed=args.game_speed,
+            initial_speed=effective_game_speed,
             keep_temp_dir=args.keep_temp_dir,
         )
         try:
@@ -1115,8 +1162,8 @@ def main() -> None:
                 stop_on_scenario_end=args.stop_on_scenario_end or use_headless,
                 headless_session=headless_session,
                 scenario=resolved_scenario,
-                step_days=max(0, args.step_days),
-                game_speed=args.game_speed,
+                step_days=effective_step_days,
+                game_speed=effective_game_speed,
                 save_dir=save_dir,
                 save_results=not args.no_save,
             )

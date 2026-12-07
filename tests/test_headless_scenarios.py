@@ -320,12 +320,49 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
             assert park["scenario_name"]
             assert park["objective_progress"]["objective_type"]
 
+            # Verify stepped headless workflow: pause with buildInPauseMode, build while paused,
+            # verify unreachable ride cannot be opened, then step 1 day and stay paused.
+            paused_res = client.call_raw(
+                "set_paused", {"paused": True, "allow_build_while_paused": True}, timeout=5.0
+            )
+            assert paused_res["paused"] is True
+            assert paused_res["build_in_pause_mode"] is True
+
+            avail = client.call_raw("list_available_rides", {"invented_only": True, "flat_rides_only": True})
+            spot = client.call_raw(
+                "find_buildable_area", {"width": 5, "height": 5, "flat_only": True, "near_path": False, "limit": 3}
+            )
+            if avail.get("rides") and spot.get("candidates"):
+                r = avail["rides"][0]
+                c = spot["candidates"][0]
+                built = client.call_raw(
+                    "build_flat_ride",
+                    {
+                        "ride_type": r["primary_ride_type"],
+                        "ride_object": r["object_index"],
+                        "tile_x": c["tile_x"] + 2,
+                        "tile_y": c["tile_y"] + 2,
+                        "auto_connect_paths": False,
+                        "open": True,
+                    },
+                    timeout=10.0,
+                )
+                assert built["ok"] is True
+                assert built.get("reachable_from_park_entrance") is False
+                assert built.get("opened") is False
+                # Direct open attempt on unreachable ride must be refused!
+                open_try = client.call_raw(
+                    "set_ride_status", {"ride_id": built["ride_id"], "status": "open"}, timeout=5.0
+                )
+                assert open_try["ok"] is False
+
             step = client.call_raw(
                 "step_simulation",
                 {"days": 1, "speed": 4, "pause_after": True, "stop_on_scenario_end": True},
                 timeout=30.0,
             )
             assert step["days_advanced"] >= 1
+            assert step["paused"] is True
             assert step["scenario_status"] in ("inProgress", "completed", "failed")
 
             exported = session.export_save(client, tmp_path, "smoke-test-export")
