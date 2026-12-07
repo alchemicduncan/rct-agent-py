@@ -99,16 +99,16 @@ def _build_turn_prompt(
         )
     if turn == 1 or handoff_note:
         return (
-            f"{prefix}Turn {turn}: Inspect the live park (`get_park_summary`, `get_objective_progress`, "
+            f"{prefix}Turn {turn}: Inspect the live park in parallel (`get_park_summary`, `get_objective_progress`, "
             "`get_map_overview`, `list_rides`, `list_available_rides`, `list_scenery_groups`, `list_staff`, "
             "`get_guest_summary`). Load `rct-scenario-objectives` plus other relevant `rct-*` workspace skills "
-            "before building or tuning, and execute 1-2 high-value real-time improvements directly advancing "
-            "the scenario objective."
+            "before building or tuning, and execute 2-4 concrete, budget-safe real-time improvements directly "
+            "advancing the scenario objective."
         )
     return (
-        f"{prefix}Turn {turn}: Check updated park state (`get_park_summary`, `get_objective_progress`, "
+        f"{prefix}Turn {turn}: Check updated park state in parallel (`get_park_summary`, `get_objective_progress`, "
         "`get_guest_summary`, `list_rides`, `list_staff`, `get_events`, and periodically `audit_park_hygiene`) "
-        "and execute 1-2 high-value, budget-safe real-time improvements that actively advance the scenario "
+        "and execute 2-4 concrete, budget-safe real-time improvements that actively advance the scenario "
         "objective before the deadline (activating `rct-scenario-objectives` and the relevant `rct-*` skill for "
         "coasters/pre-builts, specialty rides, themed lands, paths, landscaping, theming, architecture, ride ops, "
         "finances, staff/guests, or visual QA)."
@@ -469,8 +469,8 @@ def main() -> None:
     parser.add_argument(
         "--interval",
         type=float,
-        default=10.0,
-        help="Seconds to wait between autonomous turns in real-time play (default: 10)",
+        default=3.0,
+        help="Seconds to wait between autonomous turns in real-time play (default: 3)",
     )
     parser.add_argument(
         "--max-turns",
