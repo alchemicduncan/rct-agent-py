@@ -579,6 +579,7 @@ class RideDetailsResult(RideSummary):
     has_on_ride_photo: bool | None = None
     has_block_brakes: bool | None = None
     photo_price: int | None = None
+    recommended_queue_length: int | None = None
     track_piece_count: int
 
 
