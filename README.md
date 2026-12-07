@@ -19,11 +19,11 @@ uv run rct-agent-play --backend agy-cli --interval 3
 uv run rct-agent-play --list-scenarios
 uv run rct-agent-play --list-scenarios --filter "forest"
 
-# Headless mode (default stepped cadence: pauses during turns, advances 7 in-game days/turn @ 8x = ~4.3 turns/month!)
+# Headless mode (default: pauses during turns with pre-fetched state snapshot, hyper-steps 10 days/turn @ speed 8!)
 uv run rct-agent-play --headless --scenario "Forest Frontiers"
 
 # Customize headless cadence (e.g., 5 days/turn for ~6 turns/month, or 0 for continuous real-time)
-uv run rct-agent-play --headless --scenario "Arid Heights" --step-days 5 --game-speed 4
+uv run rct-agent-play --headless --scenario "Arid Heights" --step-days 7 --game-speed 8
 uv run rct-agent-play --headless --scenario "Crazy Castle" --step-days 0 --game-speed 2
 ```
 

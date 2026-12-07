@@ -10,7 +10,12 @@ from unittest.mock import patch
 import pytest
 
 from rct_agent.models import HeadlessRunSummary
-from rct_agent.runner import AgyCliTurnResult, classify_scenario_outcome, run_realtime_loop
+from rct_agent.runner import (
+    AgyCliTurnResult,
+    _collect_turn_snapshot,
+    classify_scenario_outcome,
+    run_realtime_loop,
+)
 from rct_agent.scenarios import (
     SIDX_MAGIC,
     HeadlessOpenRCT2Session,
@@ -356,12 +361,19 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
                 )
                 assert open_try["ok"] is False
 
+            # Verify pre-fetched compact snapshot runs cleanly in milliseconds
+            snap_json = _collect_turn_snapshot(client, include_map_overview=True)
+            assert snap_json is not None
+            snap = json.loads(snap_json)
+            assert snap["scenario"]
+            assert "objective" in snap and "hygiene" in snap and "map" in snap
+
             step = client.call_raw(
                 "step_simulation",
-                {"days": 1, "speed": 4, "pause_after": True, "stop_on_scenario_end": True},
+                {"days": 3, "speed": 8, "pause_after": True, "stop_on_scenario_end": True},
                 timeout=30.0,
             )
-            assert step["days_advanced"] >= 1
+            assert step["days_advanced"] >= 3
             assert step["paused"] is True
             assert step["scenario_status"] in ("inProgress", "completed", "failed")
 

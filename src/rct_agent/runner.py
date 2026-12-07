@@ -91,6 +91,124 @@ def _load_dotenv_if_present() -> None:
                 os.environ[key] = val
 
 
+def _collect_turn_snapshot(
+    client: OpenRCT2Client,
+    *,
+    include_map_overview: bool = False,
+) -> str | None:
+    """Pre-fetch a compact live park snapshot over local TCP (~20ms) to skip 6-8 read-only LLM round-trips."""
+    try:
+        park = client.call_raw("get_park_summary", timeout=3.0)
+    except Exception:
+        return None
+
+    obj = park.get("objective_progress") or {}
+    snapshot: dict[str, Any] = {
+        "date": _format_date(park.get("date")),
+        "scenario": park.get("scenario_name"),
+        "status": park.get("scenario_status"),
+        "park_rating": park.get("park_rating"),
+        "rating_health": obj.get("park_rating_health"),
+        "warning_days": obj.get("park_rating_warning_days", 0),
+        "guests": park.get("guests"),
+        "soft_cap": park.get("suggested_guest_maximum"),
+        "cash": park.get("cash"),
+        "loan": park.get("bank_loan"),
+        "max_loan": park.get("max_bank_loan"),
+        "no_money": park.get("no_money"),
+        "free_entry": park.get("free_park_entry"),
+        "park_value": park.get("park_value"),
+        "weather": (park.get("weather") or {}).get("current"),
+        "objective": {
+            "type": obj.get("objective_type"),
+            "summary": obj.get("summary"),
+            "pct": obj.get("percent_complete"),
+            "months_left": obj.get("months_remaining"),
+            "urgency": obj.get("urgency"),
+            "soft_cap_gap": obj.get("soft_cap_gap"),
+            "recommended": (obj.get("recommended_actions") or [])[:4],
+        },
+    }
+
+    if include_map_overview:
+        try:
+            ov = client.call_raw("get_map_overview", timeout=3.0)
+            snapshot["map"] = {
+                "size": ov.get("map_size"),
+                "entrances": ov.get("park_entrances"),
+                "owned_bounds": ov.get("owned_bounds"),
+            }
+        except Exception:
+            pass
+
+    try:
+        gs = client.call_raw("get_guest_summary", timeout=3.0)
+        thoughts = [
+            {"thought": t.get("thought"), "count": t.get("count")}
+            for t in (gs.get("top_thoughts") or [])[:8]
+        ]
+        snapshot["guests_detail"] = {
+            "avg_happiness": gs.get("average_happiness"),
+            "lost": gs.get("lost_count"),
+            "hungry": gs.get("hungry_count"),
+            "thirsty": gs.get("thirsty_count"),
+            "toilet": gs.get("toilet_count"),
+            "nauseous": gs.get("nauseous_count"),
+            "top_thoughts": thoughts,
+        }
+    except Exception:
+        pass
+
+    try:
+        staff_res = client.call_raw("list_staff", timeout=3.0)
+        counts: dict[str, int] = {}
+        for s in staff_res.get("staff") or []:
+            st = str(s.get("staff_type", "other"))
+            counts[st] = counts.get(st, 0) + 1
+        snapshot["staff"] = counts
+    except Exception:
+        pass
+
+    try:
+        rides_res = client.call_raw("list_rides", timeout=3.0)
+        raw_rides = rides_res.get("rides") or []
+        compact_rides: list[dict[str, Any]] = []
+        for r in raw_rides[:40]:
+            entry: dict[str, Any] = {
+                "id": r.get("id"),
+                "name": r.get("name"),
+                "cls": r.get("classification"),
+                "status": r.get("status"),
+                "cust": r.get("total_customers"),
+            }
+            if r.get("excitement", -1) >= 0:
+                entry["exc"] = r.get("excitement")
+                entry["int"] = r.get("intensity")
+            if r.get("breakdown_reason") and r.get("breakdown_reason") != "none":
+                entry["broken"] = r.get("breakdown_reason")
+            compact_rides.append(entry)
+        snapshot["rides_count"] = len(raw_rides)
+        snapshot["rides"] = compact_rides
+    except Exception:
+        pass
+
+    try:
+        hyg = client.call_raw("audit_park_hygiene", timeout=3.0)
+        snapshot["hygiene"] = {
+            "stranded_paths": len(hyg.get("stranded_path_tiles") or []),
+            "orphan_queues": len(hyg.get("orphan_queue_tiles") or []),
+            "dead_ends": len(hyg.get("dead_end_stubs") or []),
+            "double_wide": len(hyg.get("double_wide_path_tiles") or []),
+            "trapping_banners": len(hyg.get("trapping_banners") or []),
+            "unconnected_rides": (hyg.get("unconnected_rides") or [])[:10],
+            "closed_empty_rides": (hyg.get("closed_empty_rides") or [])[:10],
+        }
+    except Exception:
+        pass
+
+    return json.dumps(snapshot, separators=(",", ":"))
+
+
 def _build_turn_prompt(
     turn: int,
     bridge_mode: str,
@@ -100,6 +218,7 @@ def _build_turn_prompt(
     headless: bool = False,
     scenario_name: str | None = None,
     step_days: int = 0,
+    live_snapshot: str | None = None,
 ) -> str:
     prefix = ""
     if is_first_agy_turn:
@@ -110,11 +229,11 @@ def _build_turn_prompt(
             prefix += (
                 f"STEPPED HEADLESS SCENARIO MODE{sc_label}: Running headless (no GUI/viewport — NEVER call "
                 "`capture_view` or `move_camera`). The game is PAUSED during your turn (building while paused is "
-                f"enabled) and automatically advances {step_days} in-game days after your turn (or 3 days if Park "
-                "Rating < 750), stopping immediately on WIN (`completed`) or LOSS (`failed`). Do NOT call "
-                "`set_paused`, `set_speed`, or `step_simulation` — focus on 2-4 crisp, high-impact improvements "
-                "per turn while keeping Park Rating 800–999 and ensuring every opened ride is reachable from the "
-                "park entrance.\n\n"
+                f"enabled) and automatically advances {step_days} in-game days at hyper speed after your turn "
+                "(or 3 days if Park Rating < 750), stopping immediately on WIN (`completed`) or LOSS (`failed`). "
+                "Do NOT call `set_paused`, `set_speed`, or `step_simulation` — execute 4-6 crisp, high-impact "
+                "improvements per turn while keeping Park Rating 800–999 and ensuring every opened ride is "
+                "reachable from the park entrance.\n\n"
             )
         else:
             prefix += (
@@ -127,26 +246,45 @@ def _build_turn_prompt(
             )
     if handoff_note:
         prefix += f"Previous session handoff summary: {handoff_note}\n\n"
+    if live_snapshot:
+        prefix += (
+            "LIVE PARK SNAPSHOT (pre-fetched right before this turn — DO NOT waste round-trips re-calling "
+            "`get_park_summary`, `get_objective_progress`, `get_guest_summary`, `list_rides`, `list_staff`, "
+            "or `audit_park_hygiene` unless verifying after your edits):\n"
+            f"{live_snapshot}\n\n"
+        )
 
     if bridge_mode == "observe_only":
         return (
-            f"{prefix}Turn {turn} (Observe Only mode): Call `get_park_summary` and `get_guest_summary` "
-            "via the openrct2 MCP server to monitor park health and report your recommended next action "
-            "without modifying anything."
+            f"{prefix}Turn {turn} (Observe Only mode): Review the live park state and report your recommended "
+            "next action without modifying anything."
         )
     if turn == 1 or handoff_note:
+        if live_snapshot:
+            return (
+                f"{prefix}Turn {turn}: Using the pre-fetched snapshot above, inspect `list_available_rides` "
+                "(and `list_scenery_groups` only if decorating), apply the relevant `rct-*` skill best practices, "
+                "and immediately execute 4-6 concrete, budget-safe improvements advancing the scenario objective "
+                "while keeping Park Rating >= 800!"
+            )
         return (
             f"{prefix}Turn {turn}: Inspect the live park in parallel (`get_park_summary`, `get_objective_progress`, "
             "`get_map_overview`, `list_rides`, `list_available_rides`, `list_scenery_groups`, `list_staff`, "
             "`get_guest_summary`). Load `rct-scenario-objectives` plus other relevant `rct-*` workspace skills "
-            "before building or tuning, and execute 2-4 concrete, budget-safe real-time improvements directly "
+            "before building or tuning, and execute 4-6 concrete, budget-safe improvements directly "
             "advancing the scenario objective."
+        )
+    if live_snapshot:
+        return (
+            f"{prefix}Turn {turn}: Using the pre-fetched snapshot above, keep Park Rating high (800–999 — if < 750 "
+            "or warning_days > 0, fix rating causes FIRST!) and jump STRAIGHT into executing 4-6 concrete, "
+            "budget-safe improvements in parallel/batches that actively advance the scenario objective."
         )
     return (
         f"{prefix}Turn {turn}: Check updated park state in parallel (`get_park_summary`, `get_objective_progress`, "
         "`get_guest_summary`, `list_rides`, `list_staff`, `get_events`, and periodically `audit_park_hygiene`). "
-        "Keep Park Rating high (800–999 — if < 750, fix rating causes FIRST!) and execute 2-4 concrete, "
-        "budget-safe real-time improvements that actively advance the scenario objective before the deadline "
+        "Keep Park Rating high (800–999 — if < 750, fix rating causes FIRST!) and execute 4-6 concrete, "
+        "budget-safe improvements that actively advance the scenario objective before the deadline "
         "(activating `rct-scenario-objectives` and the relevant `rct-*` skill for coasters/pre-builts, "
         "specialty rides, themed lands, paths, landscaping, theming, architecture, ride ops, finances, "
         "staff/guests, or visual QA)."
@@ -678,6 +816,7 @@ async def run_realtime_loop(
 
                 turn += 1
                 is_fresh = active_conv_id is None
+                live_snapshot = _collect_turn_snapshot(client, include_map_overview=(turn == 1 or is_fresh))
                 prompt = _build_turn_prompt(
                     turn,
                     bridge_mode,
@@ -686,6 +825,7 @@ async def run_realtime_loop(
                     headless=is_headless,
                     scenario_name=scenario_name,
                     step_days=step_days,
+                    live_snapshot=live_snapshot,
                 )
                 print(
                     f"\n[rct-agent] === Turn {turn} (agy-cli, bridge={bridge_mode}, "
@@ -827,12 +967,14 @@ async def run_realtime_loop(
                     await _prepare_stepped_turn()
 
                     turn += 1
+                    live_snapshot = _collect_turn_snapshot(client, include_map_overview=(turn == 1))
                     prompt = _build_turn_prompt(
                         turn,
                         bridge_mode,
                         headless=is_headless,
                         scenario_name=scenario_name,
                         step_days=step_days,
+                        live_snapshot=live_snapshot,
                     )
                     print(
                         f"\n[rct-agent] === Turn {turn} (sdk, bridge={bridge_mode}, "
@@ -978,13 +1120,13 @@ def main() -> None:
         default=None,
         choices=range(1, 9),
         metavar="1..8",
-        help="OpenRCT2 speed in headless mode: 1=1x, 2=2x, 3=4x, 4=8x, 5..8=hyper (default: 4 when stepped, 2 when continuous)",
+        help="OpenRCT2 speed in headless mode: 1=1x, 2=2x, 3=4x, 4=8x, 5..8=hyper (default: 8 hyper when stepped, 2 when continuous)",
     )
     headless_group.add_argument(
         "--step-days",
         type=int,
         default=None,
-        help="Stepped headless cadence: pause during agent turns and advance N in-game days between turns (default: 7 in headless = ~4.3 turns/month; set 0 for continuous real-time)",
+        help="Stepped headless cadence: pause during agent turns and advance N in-game days between turns (default: 10 in headless = ~3 turns/month; set 0 for continuous real-time)",
     )
     headless_group.add_argument(
         "--allow-early-completion",
@@ -1090,10 +1232,10 @@ def main() -> None:
 
     use_headless = bool(args.headless or args.scenario)
     effective_step_days = (
-        max(0, args.step_days) if args.step_days is not None else (7 if use_headless else 0)
+        max(0, args.step_days) if args.step_days is not None else (10 if use_headless else 0)
     )
     effective_game_speed = (
-        args.game_speed if args.game_speed is not None else (4 if effective_step_days > 0 else 2)
+        args.game_speed if args.game_speed is not None else (8 if effective_step_days > 0 else 2)
     )
     headless_session: HeadlessOpenRCT2Session | None = None
     resolved_scenario: ScenarioInfo | None = None
