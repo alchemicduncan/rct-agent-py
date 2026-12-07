@@ -187,6 +187,7 @@ class ObjectiveProgressResult(BridgeModel):
     months_remaining: int | None = None
     urgency: str
     park_rating: int
+    park_rating_health: str | None = None
     min_required_rating: int | None = None
     rating_ok: bool
     suggested_guest_maximum: int | None = None

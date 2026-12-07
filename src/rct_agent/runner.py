@@ -107,11 +107,12 @@ def _build_turn_prompt(
         )
     return (
         f"{prefix}Turn {turn}: Check updated park state in parallel (`get_park_summary`, `get_objective_progress`, "
-        "`get_guest_summary`, `list_rides`, `list_staff`, `get_events`, and periodically `audit_park_hygiene`) "
-        "and execute 2-4 concrete, budget-safe real-time improvements that actively advance the scenario "
-        "objective before the deadline (activating `rct-scenario-objectives` and the relevant `rct-*` skill for "
-        "coasters/pre-builts, specialty rides, themed lands, paths, landscaping, theming, architecture, ride ops, "
-        "finances, staff/guests, or visual QA)."
+        "`get_guest_summary`, `list_rides`, `list_staff`, `get_events`, and periodically `audit_park_hygiene`). "
+        "Keep Park Rating high (800–999 — if < 750, fix rating causes FIRST!) and execute 2-4 concrete, "
+        "budget-safe real-time improvements that actively advance the scenario objective before the deadline "
+        "(activating `rct-scenario-objectives` and the relevant `rct-*` skill for coasters/pre-builts, "
+        "specialty rides, themed lands, paths, landscaping, theming, architecture, ride ops, finances, "
+        "staff/guests, or visual QA)."
     )
 
 
