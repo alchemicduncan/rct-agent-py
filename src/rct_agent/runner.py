@@ -173,12 +173,29 @@ def _collect_turn_snapshot(
     try:
         rides_res = client.call_raw("list_rides", timeout=3.0)
         raw_rides = rides_res.get("rides") or []
+        ride_mix: dict[str, int] = {
+            "rollercoaster": 0,
+            "gentle": 0,
+            "thrill": 0,
+            "water": 0,
+            "transport": 0,
+            "shop": 0,
+        }
+        built_types: set[int] = set()
         compact_rides: list[dict[str, Any]] = []
+        for r in raw_rides:
+            cat = str(r.get("category") or r.get("classification") or "other")
+            if cat in ride_mix:
+                ride_mix[cat] += 1
+            elif r.get("classification") in ("stall", "facility"):
+                ride_mix["shop"] += 1
+            if isinstance(r.get("type"), int):
+                built_types.add(r["type"])
         for r in raw_rides[:40]:
             entry: dict[str, Any] = {
                 "id": r.get("id"),
                 "name": r.get("name"),
-                "cls": r.get("classification"),
+                "cat": r.get("category") or r.get("classification"),
                 "status": r.get("status"),
                 "cust": r.get("total_customers"),
             }
@@ -189,7 +206,40 @@ def _collect_turn_snapshot(
                 entry["broken"] = r.get("breakdown_reason")
             compact_rides.append(entry)
         snapshot["rides_count"] = len(raw_rides)
+        snapshot["ride_mix"] = ride_mix
         snapshot["rides"] = compact_rides
+
+        # Surface researched categories & smaller specialty tracked rides not yet built!
+        try:
+            avail_res = client.call_raw("list_available_rides", {"invented_only": True}, timeout=3.0)
+            avail_rides = avail_res.get("rides") or []
+            avail_cats: set[str] = set()
+            unbuilt_specialty: list[str] = []
+            # Specialty tracked/transport/water ride types worth highlighting for park variety
+            specialty_type_ids = {
+                5, 6, 7, 14, 18, 20, 21, 22, 23, 24, 25, 26, 27, 37, 43, 63, 64, 71, 72,
+            }
+            seen_spec: set[int] = set()
+            for ar in avail_rides:
+                ar_cat = str(ar.get("category") or "")
+                if ar_cat in ("transport", "water", "thrill", "gentle", "rollercoaster"):
+                    avail_cats.add(ar_cat)
+                rt = ar.get("primary_ride_type")
+                if (
+                    isinstance(rt, int)
+                    and rt in specialty_type_ids
+                    and rt not in built_types
+                    and rt not in seen_spec
+                ):
+                    seen_spec.add(rt)
+                    unbuilt_specialty.append(f"{ar.get('name')} ({ar_cat}, type={rt})")
+            missing_cats = sorted(c for c in ("transport", "water", "thrill", "gentle", "rollercoaster") if c in avail_cats and ride_mix.get(c, 0) == 0)
+            if missing_cats:
+                snapshot["missing_categories"] = missing_cats
+            if unbuilt_specialty:
+                snapshot["unbuilt_specialty_rides"] = unbuilt_specialty[:8]
+        except Exception:
+            pass
     except Exception:
         pass
 
@@ -280,12 +330,16 @@ def _build_turn_prompt(
         )
     if live_snapshot:
         return (
-            f"{prefix}Turn {turn}: Using the pre-fetched snapshot above, keep Park Rating high (800–999 — if < 750 "
-            "or warning_days > 0, fix rating causes FIRST!) and jump STRAIGHT into executing 4-6 concrete, "
-            "budget-safe improvements in parallel/batches that actively advance the scenario objective. Whenever "
-            "`undecorated_rides` is non-empty (and budget allows, or freely in `no_money` parks), include 1-2 "
-            "biome-matched theming actions (`decorate_ride`, `place_scenery_batch`, `paint_surface`, `place_wall_line`) "
-            "so the park looks lush and earns Excitement + Most Beautiful Park bonuses!"
+            f"{prefix}Turn {turn}: Using the pre-fetched snapshot above: "
+            "(1) Keep Park Rating high (800–999 — if < 750 or warning_days > 0, fix rating causes FIRST!). "
+            "(2) If `unconnected_rides` or `closed_empty_rides` (including any ride stuck in `testing`) is non-empty, "
+            "FINISH connecting and opening them via `connect_footpath` — or demolish them if boxed in — BEFORE building new rides! "
+            "(3) Execute 4-6 concrete, budget-safe improvements advancing the scenario objective: balance `ride_mix` by "
+            "weaving in `missing_categories` and `unbuilt_specialty_rides` (Transport rides like Miniature Railway/Monorail/Chairlift, "
+            "Water rides, and custom smaller tracked rides like Go-Karts/Mini Golf/Car Ride/Observation Tower/Maze via `rct-specialty-rides`!) "
+            "alongside custom coasters. "
+            "(4) Whenever `undecorated_rides` is non-empty (within budget, or freely in `no_money` parks), include 1-2 "
+            "biome-matched theming actions (`decorate_ride`, `place_scenery_batch`, `paint_surface`, `place_wall_line`)!"
         )
     return (
         f"{prefix}Turn {turn}: Check updated park state in parallel (`get_park_summary`, `get_objective_progress`, "

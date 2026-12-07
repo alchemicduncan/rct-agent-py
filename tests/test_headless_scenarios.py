@@ -368,6 +368,7 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
             snap = json.loads(snap_json)
             assert snap["scenario"]
             assert "objective" in snap and "hygiene" in snap and "map" in snap
+            assert "ride_mix" in snap
             assert "scenery_tiles" in snap["hygiene"]
             assert "undecorated_rides" in snap["hygiene"]
 

@@ -537,6 +537,7 @@ class RideSummary(BridgeModel):
     id: int
     name: str
     type: int
+    category: str | None = None
     object_identifier: str
     object_name: str
     classification: str
