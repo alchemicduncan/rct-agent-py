@@ -455,8 +455,36 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
                 assert len(tr.get("stations") or []) == 2
                 assert tr.get("mode") == 4  # RideMode::shuttle auto-configured!
                 sb = client.call_raw("build_station_building", {"ride_id": tr["ride_id"]}, timeout=15.0)
-                assert sb["ok"] is True
-                assert sb["walls_placed"] >= 8
+                assert sb["ok"] is True, f"station depot failed: {sb}"
+                assert sb.get("stations_housed") == 2
+                assert sb.get("booths_enclosed") is True
+                assert (sb.get("track_portals_created") or 0) >= 2
+                assert sb["walls_placed"] >= 12
+                assert sb["roofs_placed"] >= 6
+
+                # Verify mid-course track pass-through show building around the track between stations!
+                rb = client.call_raw(
+                    "build_ride_building",
+                    {"ride_id": tr["ride_id"], "mode": "track_passthrough", "width": 4, "height": 3},
+                    timeout=15.0,
+                )
+                assert rb["ok"] is True, f"pass-through ride building failed: {rb}"
+                assert rb.get("building_mode") == "track_passthrough"
+                assert (rb.get("track_portals_created") or 0) >= 2
+                assert rb["walls_placed"] >= 10
+                assert rb["roofs_placed"] >= 4
+
+            # Verify indoor flat-ride hall wrapping the flat ride + booths!
+            if avail.get("rides") and spot.get("candidates"):
+                fr_bldg = client.call_raw(
+                    "build_ride_building",
+                    {"ride_id": built["ride_id"], "mode": "flat_ride"},
+                    timeout=15.0,
+                )
+                assert fr_bldg["ok"] is True, f"indoor flat-ride hall failed: {fr_bldg}"
+                assert fr_bldg.get("building_mode") == "flat_ride"
+                assert fr_bldg["walls_placed"] >= 8
+                assert fr_bldg["roofs_placed"] >= 4
 
             step = client.call_raw(
                 "step_simulation",

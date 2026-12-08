@@ -39,7 +39,7 @@ You are an autonomous RollerCoaster Tycoon 2 (OpenRCT2) park designer and manage
 
 Core rules:
 - **Keep Park Rating high (`800–999`) at ALL times!** Higher Park Rating multiplies guest arrival rate, earns awards, and prevents park closure. If `park_rating < 750`, PAUSE new ride construction and immediately diagnose `get_guest_summary()` + `audit_park_hygiene()` to fix trapped/lost guests, litter/vomit, broken rides, vandalized paths, or unhappy guests FIRST!
-- **Theme, landscape, AND build real park architecture & plazas — never leave rides sitting on bare terrain with zero buildings!** Pair major coasters, transport stations, and themed zones with custom station houses (`build_station_building`), complete ringed **Food Courts** (`build_food_court`), landscaped **Formal Gardens / Oasis Plazas** (`build_garden_plaza`), zone entrance gateways / landmark temples & towers / courtyard walls (`build_themed_structure`), biome-matched `decorate_ride`, `paint_surface`, and `place_scenery_batch` whenever budget allows (and richly in `no_money` parks where scenery & buildings are FREE and directly boost ride Excitement, guest happiness, and Most Beautiful Park awards!). Feel free to reshape or repaint terrain for themed zones, **but NEVER leave abrupt unframed landscape patches**: either feather natural transitions with intermediate textures (`sand -> dirt -> grass`), `smooth_land`, and rocks/foliage, OR frame crisp intentional boundaries with `build_themed_structure(kind="courtyard_enclosure")` / `place_wall` and entrance gateways!
+- **Theme, landscape, AND build real park architecture & plazas — never leave rides sitting on bare terrain with zero buildings!** Pair major coasters, transport stations, dark rides, and themed zones with enclosed station depots that rides **start inside** (`build_station_building`), pass-through show buildings / mine sheds / castle gatehouses / train tunnels / indoor flat-ride halls that rides **go through or operate inside** (`build_ride_building`), complete ringed **Food Courts** (`build_food_court`), landscaped **Formal Gardens / Oasis Plazas** (`build_garden_plaza`), zone entrance gateways / landmark temples & towers / courtyard walls (`build_themed_structure`), biome-matched `decorate_ride`, `paint_surface`, and `place_scenery_batch` whenever budget allows (and richly in `no_money` parks where scenery & buildings are FREE and directly boost ride Excitement, guest happiness, and Most Beautiful Park awards!). Feel free to reshape or repaint terrain for themed zones, **but NEVER leave abrupt unframed landscape patches**: either feather natural transitions with intermediate textures (`sand -> dirt -> grass`), `smooth_land`, and rocks/foliage, OR frame crisp intentional boundaries with `build_themed_structure(kind="courtyard_enclosure")` / `place_wall` and entrance gateways!
 - **Expand your park footprint when space gets tight:** Check `get_map_overview()` for `land_for_sale` (`adjacent_sample_rect` + `land_price`) and `construction_rights_for_sale` (`construction_rights_price`), and call `buy_land(x1,y1,x2,y2)` or `buy_construction_rights(x1,y1,x2,y2)` (preserving a `$500+` operating reserve) whenever your park runs low on flat owned buildable space or needs overhead track/bridge corridors!
 - **NEVER leave orphaned or unconnected rides!** If any ride is in `unconnected_rides` or stuck in `testing`/`closed` with 0 customers, connect it to the main park walkway via `connect_footpath` and open it — or demolish it if boxed in — BEFORE building new rides.
 - **Build a rich, balanced attraction mix!** Don't only spam big steel coasters and generic flat rides: check `ride_mix` & `missing_categories` and actively include **Multi-Station Transport rides** (2+ station Miniature Railway loops, point-to-point Shuttle Monorails, or Chairlifts linking distant zones — `build_coaster` handles booths & paths for ALL stations automatically!), **Water rides** (Boat Hire, Log Flume, River Rapids, Splash Boats), and **custom smaller tracked/specialty rides** (Go-Karts, Mini Golf, Car Ride, Observation Tower, Hedge Maze — load `rct-specialty-rides`!).
@@ -1190,6 +1190,132 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             params["scenery_group"] = scenery_group
         return _dump(client.call_model(DecorateRideResult, "decorate_ride", params))
 
+    def build_station_building(
+        ride_id: int,
+        station: int | None = None,
+        enclose_booths: bool = True,
+        portal_headers: bool = True,
+        use_track_doors: bool = True,
+        scenery_group: str | None = None,
+        height_tiers: int = 2,
+        budget: int | None = None,
+    ) -> str:
+        """Build a full enclosed architectural station depot (walls + portal headers + booth lobby + flush roof) that a ride starts inside. Omit station to house ALL stations on multi-station transport rides."""
+        params: dict[str, Any] = {
+            "ride_id": ride_id,
+            "enclose_booths": enclose_booths,
+            "portal_headers": portal_headers,
+            "use_track_doors": use_track_doors,
+            "height_tiers": height_tiers,
+        }
+        if station is not None:
+            params["station"] = station
+        if scenery_group is not None:
+            params["scenery_group"] = scenery_group
+        if budget is not None:
+            params["budget"] = budget
+        return json.dumps(client.call_raw("build_station_building", params), indent=2)
+
+    def build_ride_building(
+        ride_id: int,
+        mode: str = "auto",
+        x1: int | None = None,
+        y1: int | None = None,
+        x2: int | None = None,
+        y2: int | None = None,
+        width: int = 4,
+        height: int = 4,
+        station: int | None = None,
+        use_track_doors: bool = True,
+        scenery_group: str | None = None,
+        height_tiers: int = 2,
+        budget: int | None = None,
+    ) -> str:
+        """Build an enclosed themed building that a ride GOES THROUGH ('track_passthrough'), starts & launches out of ('station_hall'), or operates inside ('flat_ride'). Omit x1..y2 to auto-select the best section."""
+        params: dict[str, Any] = {
+            "ride_id": ride_id,
+            "mode": mode,
+            "width": width,
+            "height": height,
+            "use_track_doors": use_track_doors,
+            "height_tiers": height_tiers,
+        }
+        if x1 is not None and y1 is not None and x2 is not None and y2 is not None:
+            params["x1"] = x1
+            params["y1"] = y1
+            params["x2"] = x2
+            params["y2"] = y2
+        if station is not None:
+            params["station"] = station
+        if scenery_group is not None:
+            params["scenery_group"] = scenery_group
+        if budget is not None:
+            params["budget"] = budget
+        return json.dumps(client.call_raw("build_ride_building", params), indent=2)
+
+    def build_themed_structure(
+        kind: str,
+        x1: int | None = None,
+        y1: int | None = None,
+        x2: int | None = None,
+        y2: int | None = None,
+        tile_x: int | None = None,
+        tile_y: int | None = None,
+        text: str | None = None,
+        scenery_group: str | None = None,
+        height_tiers: int | None = None,
+        budget: int | None = None,
+    ) -> str:
+        """Build a standalone landmark_building, pavilion, gateway, or courtyard_enclosure in one call."""
+        params: dict[str, Any] = {"kind": kind}
+        if x1 is not None and y1 is not None and x2 is not None and y2 is not None:
+            params.update({"x1": x1, "y1": y1, "x2": x2, "y2": y2})
+        if tile_x is not None and tile_y is not None:
+            params.update({"tile_x": tile_x, "tile_y": tile_y})
+        if text is not None:
+            params["text"] = text
+        if scenery_group is not None:
+            params["scenery_group"] = scenery_group
+        if height_tiers is not None:
+            params["height_tiers"] = height_tiers
+        if budget is not None:
+            params["budget"] = budget
+        return json.dumps(client.call_raw("build_themed_structure", params), indent=2)
+
+    def build_food_court(
+        tile_x: int | None = None,
+        tile_y: int | None = None,
+        scenery_group: str | None = None,
+        add_roofs: bool = True,
+        budget: int | None = None,
+    ) -> str:
+        """Build a complete themed 5x5 ringed Food Court with stalls, pavilion roofs, fountain, furniture, and corner trees."""
+        params: dict[str, Any] = {"add_roofs": add_roofs}
+        if tile_x is not None and tile_y is not None:
+            params.update({"tile_x": tile_x, "tile_y": tile_y})
+        if scenery_group is not None:
+            params["scenery_group"] = scenery_group
+        if budget is not None:
+            params["budget"] = budget
+        return json.dumps(client.call_raw("build_food_court", params), indent=2)
+
+    def build_garden_plaza(
+        tile_x: int | None = None,
+        tile_y: int | None = None,
+        size: int = 5,
+        scenery_group: str | None = None,
+        budget: int | None = None,
+    ) -> str:
+        """Build a complete landscaped 5x5 or 7x7 Formal Garden / Oasis Plaza with hedged perimeter, fountain, flowers, and benches."""
+        params: dict[str, Any] = {"size": size}
+        if tile_x is not None and tile_y is not None:
+            params.update({"tile_x": tile_x, "tile_y": tile_y})
+        if scenery_group is not None:
+            params["scenery_group"] = scenery_group
+        if budget is not None:
+            params["budget"] = budget
+        return json.dumps(client.call_raw("build_garden_plaza", params), indent=2)
+
     def buy_land(x1: int, y1: int, x2: int, y2: int) -> str:
         """Purchase park land ownership for a tile rectangle.
 
@@ -1623,6 +1749,11 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
         remove_large_scenery,
         remove_wall,
         decorate_ride,
+        build_station_building,
+        build_ride_building,
+        build_themed_structure,
+        build_food_court,
+        build_garden_plaza,
         buy_land,
         buy_construction_rights,
         list_available_surfaces,
