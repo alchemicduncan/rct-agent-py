@@ -422,6 +422,42 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
             assert "land_price" in ov and "construction_rights_price" in ov
             assert "land_for_sale" in ov and "construction_rights_for_sale" in ov
 
+            # Verify 1-call multi-station transport ride (2-station Shuttle Miniature Railway/Monorail)
+            # places entrance/exit booths on BOTH stations and build_station_building houses BOTH!
+            trans_avail = client.call_raw(
+                "list_available_rides", {"invented_only": True, "category": "transport"}
+            )
+            shuttle_ride = next(
+                (r for r in (trans_avail.get("rides") or []) if r["primary_ride_type"] in (5, 6)),
+                None,
+            )
+            if shuttle_ride is not None and ov.get("owned_bounds"):
+                ob = ov["owned_bounds"]
+                mid_x = (ob["min_x"] + ob["max_x"]) // 2
+                mid_y = (ob["min_y"] + ob["max_y"]) // 2
+                tr = client.call_raw(
+                    "build_coaster",
+                    {
+                        "ride_type": shuttle_ride["primary_ride_type"],
+                        "ride_object": shuttle_ride["object_index"],
+                        "tile_x": mid_x,
+                        "tile_y": mid_y,
+                        "pieces": ["station:3", "flat:6", "station:3"],
+                        "allow_open_circuit": True,
+                        "auto_relocate": True,
+                        "auto_connect_paths": True,
+                        "status": "testing",
+                    },
+                    timeout=15.0,
+                )
+                assert tr["ok"] is True, f"2-station transport failed: {tr}"
+                assert tr.get("station_count") == 2
+                assert len(tr.get("stations") or []) == 2
+                assert tr.get("mode") == 4  # RideMode::shuttle auto-configured!
+                sb = client.call_raw("build_station_building", {"ride_id": tr["ride_id"]}, timeout=15.0)
+                assert sb["ok"] is True
+                assert sb["walls_placed"] >= 8
+
             step = client.call_raw(
                 "step_simulation",
                 {"days": 3, "speed": 8, "pause_after": True, "stop_on_scenario_end": True},
