@@ -486,6 +486,44 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
                 assert fr_bldg["walls_placed"] >= 8
                 assert fr_bldg["roofs_placed"] >= 4
 
+            # Verify Boat Hire dry-shoreline booth placement + navigable return-loop guard!
+            water_avail = client.call_raw("list_available_rides", {"invented_only": True, "category": "water"})
+            boat_ride = next((r for r in (water_avail.get("rides") or []) if r["primary_ride_type"] == 8), None)
+            lake_spot = client.call_raw(
+                "find_buildable_area", {"width": 7, "height": 7, "flat_only": True, "near_path": True, "limit": 2}
+            )
+            if boat_ride is not None and lake_spot.get("candidates"):
+                lc = lake_spot["candidates"][0]
+                lx, ly, lz = lc["tile_x"], lc["tile_y"], lc["surface_z"]
+                client.call_raw(
+                    "clear_scenery",
+                    {"x1": lx, "y1": ly, "x2": lx + 6, "y2": ly + 6, "clear_small_scenery": True, "clear_walls": True},
+                    timeout=10.0,
+                )
+                client.call_raw("lower_land", {"x1": lx + 1, "y1": ly + 1, "x2": lx + 5, "y2": ly + 6}, timeout=10.0)
+                client.call_raw("raise_water", {"x1": lx + 1, "y1": ly + 1, "x2": lx + 5, "y2": ly + 6}, timeout=10.0)
+                bh = client.call_raw(
+                    "build_coaster",
+                    {
+                        "ride_type": 8,
+                        "ride_object": boat_ride["object_index"],
+                        "tile_x": lx + 1,
+                        "tile_y": ly + 3,
+                        "z": lz,
+                        "direction": 1,
+                        "pieces": ["station:2"],
+                        "allow_open_circuit": True,
+                        "auto_relocate": False,
+                        "auto_connect_paths": True,
+                        "status": "open",
+                    },
+                    timeout=15.0,
+                )
+                assert bh["ok"] is True, f"Boat Hire failed: {bh}"
+                # Both booths must land on the dry shoreline side (lx), NOT in the lake!
+                assert bh["entrance"]["tile_x"] == lx and bh["exit"]["tile_x"] == lx
+                assert bh["status"] == "open", f"Valid Boat Hire should open: {bh}"
+
             step = client.call_raw(
                 "step_simulation",
                 {"days": 3, "speed": 8, "pause_after": True, "stop_on_scenario_end": True},
