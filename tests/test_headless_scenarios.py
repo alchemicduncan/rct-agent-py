@@ -402,9 +402,25 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
                 assert bldg["ok"] is True
                 assert bldg["walls_placed"] >= 8
 
-            snap_after = json.loads(_collect_turn_snapshot(client) or "{}")
+            snap_after = json.loads(_collect_turn_snapshot(client, include_map_overview=True) or "{}")
             assert "wall_tiles" in snap_after.get("hygiene", {})
             assert "unhoused_stations" in snap_after.get("hygiene", {})
+
+            # Verify 1-call build_food_court and build_garden_plaza work cleanly in real headless OpenRCT2
+            fc = client.call_raw("build_food_court", {}, timeout=15.0)
+            assert fc["ok"] is True
+            assert len(fc.get("stalls_built") or []) >= 2
+            assert (fc.get("paths_placed") or 0) >= 8
+
+            gp = client.call_raw("build_garden_plaza", {"size": 5}, timeout=15.0)
+            assert gp["ok"] is True
+            assert (gp.get("paths_placed") or 0) >= 8
+            assert (gp.get("scenery_placed") or 0) >= 4
+
+            # Verify get_map_overview exposes land_price & purchasable land fields
+            ov = client.call_raw("get_map_overview", timeout=5.0)
+            assert "land_price" in ov and "construction_rights_price" in ov
+            assert "land_for_sale" in ov and "construction_rights_for_sale" in ov
 
             step = client.call_raw(
                 "step_simulation",

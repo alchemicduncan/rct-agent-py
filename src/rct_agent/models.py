@@ -278,11 +278,33 @@ class OwnedBounds(BridgeModel):
     owned_tile_count: int
 
 
+class PurchasableLandRect(BridgeModel):
+    x1: int
+    y1: int
+    x2: int
+    y2: int
+    tiles: int
+    estimated_cost: int
+
+
+class PurchasableLandSummary(BridgeModel):
+    min_x: int
+    min_y: int
+    max_x: int
+    max_y: int
+    tile_count: int
+    adjacent_sample_rect: PurchasableLandRect | None = None
+
+
 class MapOverviewResult(BridgeModel):
     width: int
     height: int
     park_entrances: list[EntranceCoord] = Field(default_factory=list)
     owned_bounds: OwnedBounds | None = None
+    land_price: int | None = None
+    construction_rights_price: int | None = None
+    land_for_sale: PurchasableLandSummary | None = None
+    construction_rights_for_sale: PurchasableLandSummary | None = None
     num_rides: int
     num_guests: int
     num_staff: int
@@ -297,6 +319,8 @@ class CompactTileInfo(BridgeModel):
     water_height: int
     owned: bool
     construction_rights: bool
+    land_for_sale: bool | None = None
+    construction_rights_for_sale: bool | None = None
     has_path: bool
     has_queue: bool
     has_ride: bool

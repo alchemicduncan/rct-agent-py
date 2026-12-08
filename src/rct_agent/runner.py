@@ -134,11 +134,18 @@ def _collect_turn_snapshot(
     if include_map_overview:
         try:
             ov = client.call_raw("get_map_overview", timeout=3.0)
-            snapshot["map"] = {
-                "size": ov.get("map_size"),
+            map_info: dict[str, Any] = {
+                "size": ov.get("map_size") or {"width": ov.get("width"), "height": ov.get("height")},
                 "entrances": ov.get("park_entrances"),
                 "owned_bounds": ov.get("owned_bounds"),
             }
+            if ov.get("land_for_sale"):
+                map_info["land_price"] = ov.get("land_price")
+                map_info["land_for_sale"] = ov.get("land_for_sale")
+            if ov.get("construction_rights_for_sale"):
+                map_info["construction_rights_price"] = ov.get("construction_rights_price")
+                map_info["construction_rights_for_sale"] = ov.get("construction_rights_for_sale")
+            snapshot["map"] = map_info
         except Exception:
             pass
 
@@ -342,10 +349,12 @@ def _build_turn_prompt(
             "Water rides, and custom smaller tracked rides like Go-Karts/Mini Golf/Car Ride/Observation Tower/Maze via `rct-specialty-rides`!) "
             "alongside custom coasters. "
             "(4) Whenever `undecorated_rides` or `unhoused_stations` is non-empty (or `wall_tiles` is low — within budget, "
-            "or freely in `no_money` parks), include 1-2 theming & architecture actions: build custom station houses "
-            "(`build_station_building`), food-court pavilions / zone entrance gateways / landmark buildings / courtyard walls "
-            "(`build_themed_structure`), and biome-matched landscaping (`decorate_ride`, `place_scenery_batch`, `paint_surface`) — "
-            "and never leave abrupt unframed terrain patches!"
+            "or freely in `no_money` parks), include 1-2 theming & showcase park architecture actions: custom station houses "
+            "(`build_station_building`), full ringed **Food Courts** (`build_food_court`), landscaped **Formal/Oasis Gardens** "
+            "(`build_garden_plaza`), zone entrance gateways / landmark buildings / courtyard enclosures (`build_themed_structure`), "
+            "and biome-matched landscaping (`decorate_ride`, `place_scenery_batch`, `paint_surface`) — never leaving abrupt "
+            "unframed terrain patches! If buildable owned space gets tight and `land_for_sale` or `construction_rights_for_sale` "
+            "is available (check `get_map_overview`), expand using `buy_land` or `buy_construction_rights`!"
         )
     return (
         f"{prefix}Turn {turn}: Check updated park state in parallel (`get_park_summary`, `get_objective_progress`, "
