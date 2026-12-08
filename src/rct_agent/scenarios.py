@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import difflib
 import json
 import os
@@ -379,7 +380,8 @@ def resolve_scenario(
     exact = [
         s
         for s in catalog
-        if q_lower in {
+        if q_lower
+        in {
             s.name.lower(),
             s.internal_name.lower(),
             Path(s.path).name.lower(),
@@ -446,9 +448,7 @@ def resolve_scenario(
     hint = ""
     if close:
         hint = "\nDid you mean:\n" + "\n".join(f"  - {n}" for n in close)
-    raise ScenarioResolutionError(
-        f"Scenario '{query}' not found among {len(catalog)} discovered scenarios.{hint}"
-    )
+    raise ScenarioResolutionError(f"Scenario '{query}' not found among {len(catalog)} discovered scenarios.{hint}")
 
 
 def is_port_free(host: str, port: int) -> bool:
@@ -579,7 +579,7 @@ class HeadlessOpenRCT2Session:
 
         log_path = self.log_file or (temp_dir / "openrct2-headless.log")
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        self._log_handle = open(log_path, "wb")
+        self._log_handle = open(log_path, "wb")  # noqa: SIM115 - kept open for child process lifetime, closed in stop()
 
         self.proc = subprocess.Popen(
             cmd,
@@ -603,10 +603,8 @@ class HeadlessOpenRCT2Session:
                     status = client.call_raw("get_game_status", timeout=2.0)
                     if status.get("game_mode") == "normal":
                         if self.initial_speed != 1:
-                            try:
+                            with contextlib.suppress(Exception):
                                 client.call_raw("set_speed", {"speed": self.initial_speed}, timeout=3.0)
-                            except Exception:
-                                pass
                         return status
                 except (ConnectionError, OSError, OpenRCT2RpcError) as exc:
                     last_err = exc
@@ -659,17 +657,13 @@ class HeadlessOpenRCT2Session:
                     self.proc.wait(timeout=3.0)
                 except subprocess.TimeoutExpired:
                     self.proc.kill()
-                    try:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
                         self.proc.wait(timeout=2.0)
-                    except subprocess.TimeoutExpired:
-                        pass
             self.proc = None
 
         if self._log_handle is not None:
-            try:
+            with contextlib.suppress(OSError):
                 self._log_handle.close()
-            except OSError:
-                pass
             self._log_handle = None
 
         if self.temp_dir is not None and not self.keep_temp_dir:
@@ -737,4 +731,3 @@ def render_park_screenshot(
     except (OSError, subprocess.SubprocessError):
         return None
     return None
-

@@ -161,7 +161,9 @@ class _FakeBridgeClient:
         self.flip_after_calls = flip_after_calls
         self.status_calls = 0
 
-    def call_raw(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> dict[str, Any]:
+    def call_raw(
+        self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None
+    ) -> dict[str, Any]:
         if method == "get_game_status":
             self.status_calls += 1
             status = self.terminal_status if self.status_calls >= self.flip_after_calls else "inProgress"
@@ -170,7 +172,14 @@ class _FakeBridgeClient:
                 "paused": False,
                 "game_speed": 2,
                 "has_ui": False,
-                "date": {"year": 1, "month": 7, "day": 31, "ticks_elapsed": 1000, "months_elapsed": 8, "month_progress": 0},
+                "date": {
+                    "year": 1,
+                    "month": 7,
+                    "day": 31,
+                    "ticks_elapsed": 1000,
+                    "months_elapsed": 8,
+                    "month_progress": 0,
+                },
                 "scenario_status": status,
                 "bridge": {
                     "port": 9876,
@@ -186,7 +195,15 @@ class _FakeBridgeClient:
                 "scenario_name": "Forest Frontiers",
                 "scenario_details": "Have 250 guests",
                 "scenario_status": self.terminal_status,
-                "objective": {"type": "guestsBy", "guests": 250, "year": 1, "length": 0, "excitement": 0, "park_value": 0, "monthly_income": 0},
+                "objective": {
+                    "type": "guestsBy",
+                    "guests": 250,
+                    "year": 1,
+                    "length": 0,
+                    "excitement": 0,
+                    "park_value": 0,
+                    "monthly_income": 0,
+                },
                 "objective_progress": {
                     "scenario_name": "Forest Frontiers",
                     "scenario_status": self.terminal_status,
@@ -204,7 +221,14 @@ class _FakeBridgeClient:
                     "rating_ok": self.terminal_status == "completed",
                     "recommended_actions": [],
                 },
-                "date": {"year": 1, "month": 7, "day": 31, "ticks_elapsed": 1000, "months_elapsed": 8, "month_progress": 0},
+                "date": {
+                    "year": 1,
+                    "month": 7,
+                    "day": 31,
+                    "ticks_elapsed": 1000,
+                    "months_elapsed": 8,
+                    "month_progress": 0,
+                },
                 "cash": 45000,
                 "bank_loan": 100000,
                 "max_bank_loan": 100000,
@@ -328,9 +352,7 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
 
             # Verify stepped headless workflow: pause with buildInPauseMode, build while paused,
             # verify unreachable ride cannot be opened, then step 1 day and stay paused.
-            paused_res = client.call_raw(
-                "set_paused", {"paused": True, "allow_build_while_paused": True}, timeout=5.0
-            )
+            paused_res = client.call_raw("set_paused", {"paused": True, "allow_build_while_paused": True}, timeout=5.0)
             assert paused_res["paused"] is True
             assert paused_res["build_in_pause_mode"] is True
 
@@ -338,6 +360,7 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
             spot = client.call_raw(
                 "find_buildable_area", {"width": 5, "height": 5, "flat_only": True, "near_path": False, "limit": 3}
             )
+            built: dict[str, Any] | None = None
             if avail.get("rides") and spot.get("candidates"):
                 r = avail["rides"][0]
                 c = spot["candidates"][0]
@@ -353,6 +376,7 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
                     },
                     timeout=10.0,
                 )
+                assert isinstance(built, dict)
                 assert built["ok"] is True
                 assert built.get("reachable_from_park_entrance") is False
                 assert built.get("opened") is False
@@ -373,7 +397,7 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
             assert "undecorated_rides" in snap["hygiene"]
 
             # Verify decorate_ride auto-detects biome cleanly & build_themed_structure places real walls
-            if avail.get("rides") and spot.get("candidates"):
+            if built is not None:
                 dec = client.call_raw(
                     "decorate_ride",
                     {"ride_id": built["ride_id"], "density": "light"},
@@ -424,9 +448,7 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
 
             # Verify 1-call multi-station transport ride (2-station Shuttle Miniature Railway/Monorail)
             # places entrance/exit booths on BOTH stations and build_station_building houses BOTH!
-            trans_avail = client.call_raw(
-                "list_available_rides", {"invented_only": True, "category": "transport"}
-            )
+            trans_avail = client.call_raw("list_available_rides", {"invented_only": True, "category": "transport"})
             shuttle_ride = next(
                 (r for r in (trans_avail.get("rides") or []) if r["primary_ride_type"] in (5, 6)),
                 None,
@@ -475,7 +497,7 @@ def test_real_headless_session_smoke(tmp_path: Path) -> None:
                 assert rb["roofs_placed"] >= 4
 
             # Verify indoor flat-ride hall wrapping the flat ride + booths!
-            if avail.get("rides") and spot.get("candidates"):
+            if built is not None:
                 fr_bldg = client.call_raw(
                     "build_ride_building",
                     {"ride_id": built["ride_id"], "mode": "flat_ride"},

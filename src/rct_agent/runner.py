@@ -2,20 +2,21 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import shutil
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
 from .agy import (
-    AgentTurnReport,
     DEFAULT_SYSTEM_INSTRUCTIONS,
+    AgentTurnReport,
     build_agy_tools,
     build_mcp_server_config,
 )
@@ -151,10 +152,7 @@ def _collect_turn_snapshot(
 
     try:
         gs = client.call_raw("get_guest_summary", timeout=3.0)
-        thoughts = [
-            {"thought": t.get("thought"), "count": t.get("count")}
-            for t in (gs.get("top_thoughts") or [])[:8]
-        ]
+        thoughts = [{"thought": t.get("thought"), "count": t.get("count")} for t in (gs.get("top_thoughts") or [])[:8]]
         snapshot["guests_detail"] = {
             "avg_happiness": gs.get("average_happiness"),
             "lost": gs.get("lost_count"),
@@ -224,7 +222,25 @@ def _collect_turn_snapshot(
             unbuilt_specialty: list[str] = []
             # Specialty tracked/transport/water ride types worth highlighting for park variety
             specialty_type_ids = {
-                5, 6, 7, 14, 18, 20, 21, 22, 23, 24, 25, 26, 27, 37, 43, 63, 64, 71, 72,
+                5,
+                6,
+                7,
+                14,
+                18,
+                20,
+                21,
+                22,
+                23,
+                24,
+                25,
+                26,
+                27,
+                37,
+                43,
+                63,
+                64,
+                71,
+                72,
             }
             seen_spec: set[int] = set()
             for ar in avail_rides:
@@ -232,15 +248,14 @@ def _collect_turn_snapshot(
                 if ar_cat in ("transport", "water", "thrill", "gentle", "rollercoaster"):
                     avail_cats.add(ar_cat)
                 rt = ar.get("primary_ride_type")
-                if (
-                    isinstance(rt, int)
-                    and rt in specialty_type_ids
-                    and rt not in built_types
-                    and rt not in seen_spec
-                ):
+                if isinstance(rt, int) and rt in specialty_type_ids and rt not in built_types and rt not in seen_spec:
                     seen_spec.add(rt)
                     unbuilt_specialty.append(f"{ar.get('name')} ({ar_cat}, type={rt})")
-            missing_cats = sorted(c for c in ("transport", "water", "thrill", "gentle", "rollercoaster") if c in avail_cats and ride_mix.get(c, 0) == 0)
+            missing_cats = sorted(
+                c
+                for c in ("transport", "water", "thrill", "gentle", "rollercoaster")
+                if c in avail_cats and ride_mix.get(c, 0) == 0
+            )
             if missing_cats:
                 snapshot["missing_categories"] = missing_cats
             if unbuilt_specialty:
@@ -582,15 +597,13 @@ def _build_run_summary(
     obj_prog = park_data.get("objective_progress") or {}
     obj_type = obj_prog.get("objective_type") or (park_data.get("objective") or {}).get("type", "")
     obj_summary = obj_prog.get("summary", "")
-    final_date = (
-        GameDateInfo.model_validate(park_data["date"]) if isinstance(park_data.get("date"), dict) else None
-    )
+    final_date = GameDateInfo.model_validate(park_data["date"]) if isinstance(park_data.get("date"), dict) else None
 
     save_path_str: str | None = None
     screenshot_path_str: str | None = None
     report_path_str: str | None = None
     if save_results and save_dir is not None:
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
         stem = f"{stamp}-{slugify(sc_name)[:36]}-{outcome}"
         if session is not None and session.is_alive():
             exported = session.export_save(client, save_dir, stem)
@@ -794,7 +807,11 @@ async def run_realtime_loop(
     )
 
     mode_label = f"headless ({scenario.name})" if is_headless and scenario else "live"
-    cadence_label = f"step={step_days}d @ speed={game_speed}" if step_days > 0 else f"continuous @ speed={game_speed}, interval={interval_seconds}s"
+    cadence_label = (
+        f"step={step_days}d @ speed={game_speed}"
+        if step_days > 0
+        else f"continuous @ speed={game_speed}, interval={interval_seconds}s"
+    )
     print(
         f"[rct-agent] Mode: {mode_label} ({cadence_label}) | Backend: {chosen} | Bridge: {host}:{effective_port}",
         flush=True,
@@ -838,10 +855,8 @@ async def run_realtime_loop(
 
     async def _prepare_stepped_turn() -> None:
         if step_days > 0:
-            try:
+            with contextlib.suppress(Exception):
                 client.call_raw("set_paused", {"paused": True, "allow_build_while_paused": True}, timeout=3.0)
-            except Exception:
-                pass
 
     if is_headless and step_days > 0:
         await _prepare_stepped_turn()
@@ -1076,7 +1091,9 @@ async def run_realtime_loop(
                         print(f"[rct-agent] Turn {turn} done in {turn_elapsed:.1f}s:", flush=True)
                         print(report.model_dump_json(indent=2), flush=True)
                     else:
-                        print(f"[rct-agent] Turn {turn} done in {turn_elapsed:.1f}s: {await response.text()}", flush=True)
+                        print(
+                            f"[rct-agent] Turn {turn} done in {turn_elapsed:.1f}s: {await response.text()}", flush=True
+                        )
 
                     rescue_mode = False
                     if effective_stop:
@@ -1149,9 +1166,7 @@ def _print_scenarios_table(
         scenarios = [
             s
             for s in scenarios
-            if nf in s.name.lower()
-            or nf in s.internal_name.lower()
-            or nf in Path(s.path).name.lower()
+            if nf in s.name.lower() or nf in s.internal_name.lower() or nf in Path(s.path).name.lower()
         ]
     if not scenarios:
         print("No matching scenarios found.", file=sys.stderr)
@@ -1316,12 +1331,8 @@ def main() -> None:
         )
 
     use_headless = bool(args.headless or args.scenario)
-    effective_step_days = (
-        max(0, args.step_days) if args.step_days is not None else (10 if use_headless else 0)
-    )
-    effective_game_speed = (
-        args.game_speed if args.game_speed is not None else (8 if effective_step_days > 0 else 2)
-    )
+    effective_step_days = max(0, args.step_days) if args.step_days is not None else (10 if use_headless else 0)
+    effective_game_speed = args.game_speed if args.game_speed is not None else (8 if effective_step_days > 0 else 2)
     headless_session: HeadlessOpenRCT2Session | None = None
     resolved_scenario: ScenarioInfo | None = None
     save_dir = Path(args.save_dir).expanduser() if args.save_dir else None
@@ -1362,11 +1373,7 @@ def main() -> None:
             print(f"Error starting headless OpenRCT2: {exc}", file=sys.stderr)
             sys.exit(1)
 
-    effective_port = (
-        args.port
-        if args.port is not None
-        else int(os.environ.get("OPENRCT2_BRIDGE_PORT", "9876"))
-    )
+    effective_port = args.port if args.port is not None else int(os.environ.get("OPENRCT2_BRIDGE_PORT", "9876"))
 
     exit_code = 0
     try:

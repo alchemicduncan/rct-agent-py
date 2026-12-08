@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import platform
@@ -88,9 +89,7 @@ class AsyncOpenRCT2Client:
         self.host = host
         self.port = port
         self.timeout = timeout
-        self.user_data_path = (
-            Path(user_data_path) if user_data_path is not None else default_openrct2_user_data_path()
-        )
+        self.user_data_path = Path(user_data_path) if user_data_path is not None else default_openrct2_user_data_path()
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._lock = asyncio.Lock()
@@ -112,10 +111,8 @@ class AsyncOpenRCT2Client:
         )
         sock = writer.get_extra_info("socket")
         if sock is not None:
-            try:
+            with contextlib.suppress(OSError):
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            except OSError:
-                pass
         self._reader = reader
         self._writer = writer
 
@@ -158,9 +155,7 @@ class AsyncOpenRCT2Client:
             try:
                 self._writer.write(payload)
                 await asyncio.wait_for(self._writer.drain(), timeout=effective_timeout)
-                raw_line = await asyncio.wait_for(
-                    self._reader.readline(), timeout=effective_timeout
-                )
+                raw_line = await asyncio.wait_for(self._reader.readline(), timeout=effective_timeout)
             except Exception:
                 await self.close()
                 raise
@@ -199,9 +194,7 @@ class AsyncOpenRCT2Client:
     async def get_game_status(self) -> GameStatusResult:
         return await self._call_model(GameStatusResult, "get_game_status")
 
-    async def set_paused(
-        self, paused: bool, allow_build_while_paused: bool | None = None
-    ) -> dict[str, Any]:
+    async def set_paused(self, paused: bool, allow_build_while_paused: bool | None = None) -> dict[str, Any]:
         params: dict[str, Any] = {"paused": paused}
         if allow_build_while_paused is not None:
             params["allow_build_while_paused"] = allow_build_while_paused
@@ -226,9 +219,7 @@ class AsyncOpenRCT2Client:
             params["days"] = days
         if speed is not None:
             params["speed"] = speed
-        return await self._call_model(
-            StepSimulationResult, "step_simulation", params, timeout=timeout
-        )
+        return await self._call_model(StepSimulationResult, "step_simulation", params, timeout=timeout)
 
     async def save_game(self, filename: str) -> dict[str, Any]:
         return await self.call_raw("save_game", {"filename": filename})
@@ -255,12 +246,8 @@ class AsyncOpenRCT2Client:
     async def set_loan(self, amount: int) -> ActionOutcome:
         return await self._call_model(ActionOutcome, "set_loan", {"amount": amount})
 
-    async def set_research(
-        self, funding: int, priorities: list[ResearchCategoryName]
-    ) -> ActionOutcome:
-        return await self._call_model(
-            ActionOutcome, "set_research", {"funding": funding, "priorities": priorities}
-        )
+    async def set_research(self, funding: int, priorities: list[ResearchCategoryName]) -> ActionOutcome:
+        return await self._call_model(ActionOutcome, "set_research", {"funding": funding, "priorities": priorities})
 
     async def start_marketing(
         self,
@@ -279,9 +266,7 @@ class AsyncOpenRCT2Client:
         )
 
     async def buy_land(self, x1: int, y1: int, x2: int, y2: int) -> ActionOutcome:
-        return await self._call_model(
-            ActionOutcome, "buy_land", {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
-        )
+        return await self._call_model(ActionOutcome, "buy_land", {"x1": x1, "y1": y1, "x2": x2, "y2": y2})
 
     async def set_park_name(self, name: str) -> ActionOutcome:
         return await self._call_model(ActionOutcome, "set_park_name", {"name": name})
@@ -295,9 +280,7 @@ class AsyncOpenRCT2Client:
     async def get_map_overview(self) -> MapOverviewResult:
         return await self._call_model(MapOverviewResult, "get_map_overview")
 
-    async def get_map_region(
-        self, x: int, y: int, width: int, height: int, detail: str = "compact"
-    ) -> MapRegionResult:
+    async def get_map_region(self, x: int, y: int, width: int, height: int, detail: str = "compact") -> MapRegionResult:
         return await self._call_model(
             MapRegionResult,
             "get_map_region",
@@ -331,9 +314,7 @@ class AsyncOpenRCT2Client:
             params["near_tile_y"] = near_tile_y
         return await self._call_model(FindBuildableAreaResult, "find_buildable_area", params)
 
-    async def get_path_connections(
-        self, tile_x: int, tile_y: int, z: int | None = None
-    ) -> PathConnectionsResult:
+    async def get_path_connections(self, tile_x: int, tile_y: int, z: int | None = None) -> PathConnectionsResult:
         params: dict[str, Any] = {"tile_x": tile_x, "tile_y": tile_y}
         if z is not None:
             params["z"] = z
@@ -570,22 +551,16 @@ class AsyncOpenRCT2Client:
         )
 
     async def set_ride_status(self, ride_id: int, status: RideStatusName) -> ActionOutcome:
-        return await self._call_model(
-            ActionOutcome, "set_ride_status", {"ride_id": ride_id, "status": status}
-        )
+        return await self._call_model(ActionOutcome, "set_ride_status", {"ride_id": ride_id, "status": status})
 
-    async def set_ride_price(
-        self, ride_id: int, price: int, is_primary_price: bool = True
-    ) -> ActionOutcome:
+    async def set_ride_price(self, ride_id: int, price: int, is_primary_price: bool = True) -> ActionOutcome:
         return await self._call_model(
             ActionOutcome,
             "set_ride_price",
             {"ride_id": ride_id, "price": price, "is_primary_price": is_primary_price},
         )
 
-    async def set_ride_setting(
-        self, ride_id: int, setting: RideSetSettingName, value: int
-    ) -> ActionOutcome:
+    async def set_ride_setting(self, ride_id: int, setting: RideSetSettingName, value: int) -> ActionOutcome:
         return await self._call_model(
             ActionOutcome,
             "set_ride_setting",
@@ -593,9 +568,7 @@ class AsyncOpenRCT2Client:
         )
 
     async def demolish_ride(self, ride_id: int, renew: bool = False) -> ActionOutcome:
-        return await self._call_model(
-            ActionOutcome, "demolish_ride", {"ride_id": ride_id, "renew": renew}
-        )
+        return await self._call_model(ActionOutcome, "demolish_ride", {"ride_id": ride_id, "renew": renew})
 
     async def set_ride_appearance(
         self,
@@ -1018,9 +991,7 @@ class AsyncOpenRCT2Client:
             params["z"] = z
         return await self._call_model(ActionOutcome, "remove_large_scenery", params)
 
-    async def remove_wall(
-        self, tile_x: int, tile_y: int, edge: int, *, z: int | None = None
-    ) -> ActionOutcome:
+    async def remove_wall(self, tile_x: int, tile_y: int, edge: int, *, z: int | None = None) -> ActionOutcome:
         params: dict[str, Any] = {"tile_x": tile_x, "tile_y": tile_y, "edge": edge}
         if z is not None:
             params["z"] = z
@@ -1030,18 +1001,14 @@ class AsyncOpenRCT2Client:
     async def list_available_surfaces(self) -> SurfaceCatalogResult:
         return await self._call_model(SurfaceCatalogResult, "list_available_surfaces")
 
-    async def raise_land(
-        self, x1: int, y1: int, x2: int, y2: int, selection_type: int = 4
-    ) -> ActionOutcome:
+    async def raise_land(self, x1: int, y1: int, x2: int, y2: int, selection_type: int = 4) -> ActionOutcome:
         return await self._call_model(
             ActionOutcome,
             "raise_land",
             {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "selection_type": selection_type},
         )
 
-    async def lower_land(
-        self, x1: int, y1: int, x2: int, y2: int, selection_type: int = 4
-    ) -> ActionOutcome:
+    async def lower_land(self, x1: int, y1: int, x2: int, y2: int, selection_type: int = 4) -> ActionOutcome:
         return await self._call_model(
             ActionOutcome,
             "lower_land",
@@ -1064,9 +1031,7 @@ class AsyncOpenRCT2Client:
             },
         )
 
-    async def flatten_land(
-        self, x1: int, y1: int, x2: int, y2: int, target_z: int | None = None
-    ) -> FlattenLandOutcome:
+    async def flatten_land(self, x1: int, y1: int, x2: int, y2: int, target_z: int | None = None) -> FlattenLandOutcome:
         params: dict[str, Any] = {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
         if target_z is not None:
             params["target_z"] = target_z
@@ -1089,14 +1054,10 @@ class AsyncOpenRCT2Client:
         return await self._call_model(ActionOutcome, "paint_surface", params)
 
     async def raise_water(self, x1: int, y1: int, x2: int, y2: int) -> ActionOutcome:
-        return await self._call_model(
-            ActionOutcome, "raise_water", {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
-        )
+        return await self._call_model(ActionOutcome, "raise_water", {"x1": x1, "y1": y1, "x2": x2, "y2": y2})
 
     async def lower_water(self, x1: int, y1: int, x2: int, y2: int) -> ActionOutcome:
-        return await self._call_model(
-            ActionOutcome, "lower_water", {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
-        )
+        return await self._call_model(ActionOutcome, "lower_water", {"x1": x1, "y1": y1, "x2": x2, "y2": y2})
 
     # --- Paths ---
     async def place_footpath(
@@ -1151,9 +1112,7 @@ class AsyncOpenRCT2Client:
             params["railings_object"] = railings_object
         return await self._call_model(FootpathLineResult, "place_footpath_line", params)
 
-    async def remove_footpath(
-        self, tile_x: int, tile_y: int, z: int | None = None
-    ) -> ActionOutcome:
+    async def remove_footpath(self, tile_x: int, tile_y: int, z: int | None = None) -> ActionOutcome:
         params: dict[str, Any] = {"tile_x": tile_x, "tile_y": tile_y}
         if z is not None:
             params["z"] = z
@@ -1198,17 +1157,13 @@ class AsyncOpenRCT2Client:
             params["text"] = text
         return await self._call_model(ActionOutcome, "place_banner", params)
 
-    async def remove_footpath_addition(
-        self, tile_x: int, tile_y: int, *, z: int | None = None
-    ) -> ActionOutcome:
+    async def remove_footpath_addition(self, tile_x: int, tile_y: int, *, z: int | None = None) -> ActionOutcome:
         params: dict[str, Any] = {"tile_x": tile_x, "tile_y": tile_y}
         if z is not None:
             params["z"] = z
         return await self._call_model(ActionOutcome, "remove_footpath_addition", params)
 
-    async def remove_banner(
-        self, tile_x: int, tile_y: int, direction: int, *, z: int | None = None
-    ) -> ActionOutcome:
+    async def remove_banner(self, tile_x: int, tile_y: int, direction: int, *, z: int | None = None) -> ActionOutcome:
         params: dict[str, Any] = {"tile_x": tile_x, "tile_y": tile_y, "direction": direction}
         if z is not None:
             params["z"] = z
@@ -1238,9 +1193,7 @@ class AsyncOpenRCT2Client:
         return await self._call_model(ActionOutcome, "fire_staff", {"staff_id": staff_id})
 
     async def set_staff_orders(self, staff_id: int, orders: int) -> ActionOutcome:
-        return await self._call_model(
-            ActionOutcome, "set_staff_orders", {"staff_id": staff_id, "orders": orders}
-        )
+        return await self._call_model(ActionOutcome, "set_staff_orders", {"staff_id": staff_id, "orders": orders})
 
     async def set_staff_patrol(
         self, staff_id: int, x1: int, y1: int, x2: int, y2: int, mode: str = "set"
@@ -1252,14 +1205,10 @@ class AsyncOpenRCT2Client:
         )
 
     async def set_staff_costume(self, staff_id: int, costume: int) -> ActionOutcome:
-        return await self._call_model(
-            ActionOutcome, "set_staff_costume", {"staff_id": staff_id, "costume": costume}
-        )
+        return await self._call_model(ActionOutcome, "set_staff_costume", {"staff_id": staff_id, "costume": costume})
 
     async def set_staff_name(self, staff_id: int, name: str) -> ActionOutcome:
-        return await self._call_model(
-            ActionOutcome, "set_staff_name", {"staff_id": staff_id, "name": name}
-        )
+        return await self._call_model(ActionOutcome, "set_staff_name", {"staff_id": staff_id, "name": name})
 
     async def get_guest_summary(self) -> GuestSummaryResult:
         return await self._call_model(GuestSummaryResult, "get_guest_summary")
@@ -1267,9 +1216,7 @@ class AsyncOpenRCT2Client:
     async def list_guests(
         self, filter_mode: str = "all", limit: int = 25, offset: int = 0
     ) -> tuple[int, list[GuestInfo]]:
-        data = await self.call_raw(
-            "list_guests", {"filter": filter_mode, "limit": limit, "offset": offset}
-        )
+        data = await self.call_raw("list_guests", {"filter": filter_mode, "limit": limit, "offset": offset})
         guests = [GuestInfo.model_validate(g) for g in data.get("guests", [])]
         return int(data.get("total_matched", len(guests))), guests
 
@@ -1324,18 +1271,12 @@ class AsyncOpenRCT2Client:
 
     # --- Raw Escape Hatch & Events ---
     async def query_action(self, action: str, args: dict[str, Any]) -> ActionOutcome:
-        return await self._call_model(
-            ActionOutcome, "query_action", {"action": action, "args": args}
-        )
+        return await self._call_model(ActionOutcome, "query_action", {"action": action, "args": args})
 
     async def execute_action(self, action: str, args: dict[str, Any]) -> ActionOutcome:
-        return await self._call_model(
-            ActionOutcome, "execute_action", {"action": action, "args": args}
-        )
+        return await self._call_model(ActionOutcome, "execute_action", {"action": action, "args": args})
 
-    async def get_events(
-        self, since_seq: int = 0, limit: int = 100
-    ) -> tuple[int, list[GameEventRecord]]:
+    async def get_events(self, since_seq: int = 0, limit: int = 100) -> tuple[int, list[GameEventRecord]]:
         data = await self.call_raw("get_events", {"since_seq": since_seq, "limit": limit})
         events = [GameEventRecord.model_validate(e) for e in data.get("events", [])]
         return int(data.get("latest_seq", since_seq)), events
@@ -1354,9 +1295,7 @@ class OpenRCT2Client:
         self.host = host
         self.port = port
         self.timeout = timeout
-        self.user_data_path = (
-            Path(user_data_path) if user_data_path is not None else default_openrct2_user_data_path()
-        )
+        self.user_data_path = Path(user_data_path) if user_data_path is not None else default_openrct2_user_data_path()
         self._sock: socket.socket | None = None
         self._rfile: Any = None
         self._next_id = 1
@@ -1373,25 +1312,19 @@ class OpenRCT2Client:
             return
         sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
         sock.settimeout(self.timeout)
-        try:
+        with contextlib.suppress(OSError):
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        except OSError:
-            pass
         self._sock = sock
         self._rfile = sock.makefile("rb")
 
     def close(self) -> None:
         if self._rfile is not None:
-            try:
+            with contextlib.suppress(OSError):
                 self._rfile.close()
-            except OSError:
-                pass
             self._rfile = None
         if self._sock is not None:
-            try:
+            with contextlib.suppress(OSError):
                 self._sock.close()
-            except OSError:
-                pass
             self._sock = None
 
     def resolve_screenshot_path(self, filename: str) -> Path:

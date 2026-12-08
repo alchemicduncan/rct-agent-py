@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import asyncio
+import contextlib
 import inspect
 import json
 import re
 import socket
 import threading
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -109,7 +110,7 @@ class ThreadedMockBridge:
         while not self._stop.is_set():
             try:
                 conn, _ = self._sock.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
             except OSError:
                 break
@@ -204,15 +205,13 @@ class ThreadedMockBridge:
 
     def close(self) -> None:
         self._stop.set()
-        try:
+        with contextlib.suppress(OSError):
             self._sock.close()
-        except OSError:
-            pass
         self._thread.join(timeout=2.0)
 
 
 @pytest.fixture()
-def mock_bridge() -> ThreadedMockBridge:
+def mock_bridge() -> Iterator[ThreadedMockBridge]:
     srv = ThreadedMockBridge()
     try:
         yield srv
@@ -237,16 +236,12 @@ async def test_async_client_and_pydantic_models(mock_bridge: ThreadedMockBridge)
         assert stall.ok is True
         assert stall.ride_id == 4
 
-        coaster = await client.build_coaster(
-            ride_type=4, ride_object=0, tile_x=20, tile_y=20, preset="hills"
-        )
+        coaster = await client.build_coaster(ride_type=4, ride_object=0, tile_x=20, tile_y=20, preset="hills")
         assert coaster.ok is True
         assert coaster.closed_circuit is True
         assert coaster.ride_id == 5
 
-        flat = await client.build_flat_ride(
-            ride_type=33, ride_object=2, tile_x=20, tile_y=20, name="Carousel"
-        )
+        flat = await client.build_flat_ride(ride_type=33, ride_object=2, tile_x=20, tile_y=20, name="Carousel")
         assert flat.ok is True
         assert flat.ride_id == 6
         assert flat.auto_connected_entrance is True
@@ -281,9 +276,7 @@ def test_sync_client_and_agy_tools(mock_bridge: ThreadedMockBridge) -> None:
             assert fn.__doc__ and len(fn.__doc__.strip()) > 10, f"Missing docstring on {fn.__name__}"
             sig = inspect.signature(fn)
             for param_name in sig.parameters:
-                assert PYTHON_IDENT_RE.match(param_name), (
-                    f"Invalid parameter name: {fn.__name__}.{param_name}"
-                )
+                assert PYTHON_IDENT_RE.match(param_name), f"Invalid parameter name: {fn.__name__}.{param_name}"
             tool_map[fn.__name__] = fn
 
         for required in (

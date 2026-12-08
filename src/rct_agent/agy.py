@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -134,11 +135,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             funding: 0=none, 1=minimum, 2=normal, 3=maximum.
             priorities: List of categories from transport, gentle, rollercoaster, thrill, water, shop, scenery.
         """
-        return _dump(
-            client.call_model(
-                ActionOutcome, "set_research", {"funding": funding, "priorities": priorities}
-            )
-        )
+        return _dump(client.call_model(ActionOutcome, "set_research", {"funding": funding, "priorities": priorities}))
 
     def start_marketing(campaign_type: str, duration_weeks: int, item: int = 0) -> str:
         """Launch a park or ride marketing campaign.
@@ -251,9 +248,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
         data = client.call_raw("list_available_rides", params)
         return json.dumps(data, indent=2)
 
-    def get_ride_track_parts(
-        ride_type: int, include_extra: bool = False, special_only: bool = False
-    ) -> str:
+    def get_ride_track_parts(ride_type: int, include_extra: bool = False, special_only: bool = False) -> str:
         """List EVERY supported OpenRCT2 track piece and compound macro for a specific ride_type (loops, corkscrews, steep drops, helices, etc.).
 
         Args:
@@ -412,9 +407,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             ride_id: Ride ID.
             status: Target status.
         """
-        return _dump(
-            client.call_model(ActionOutcome, "set_ride_status", {"ride_id": ride_id, "status": status})
-        )
+        return _dump(client.call_model(ActionOutcome, "set_ride_status", {"ride_id": ride_id, "status": status}))
 
     def set_ride_price(ride_id: int, price: int, is_primary_price: bool = True) -> str:
         """Set ride or stall price in tenths of currency unit.
@@ -439,9 +432,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             ride_id: Ride ID.
             renew: If True, renew instead of demolish.
         """
-        return _dump(
-            client.call_model(ActionOutcome, "demolish_ride", {"ride_id": ride_id, "renew": renew})
-        )
+        return _dump(client.call_model(ActionOutcome, "demolish_ride", {"ride_id": ride_id, "renew": renew}))
 
     def set_ride_appearance(
         ride_id: int,
@@ -603,9 +594,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             y2: End tile Y.
         """
         return _dump(
-            client.call_model(
-                ActionOutcome, "buy_construction_rights", {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
-            )
+            client.call_model(ActionOutcome, "buy_construction_rights", {"x1": x1, "y1": y1, "x2": x2, "y2": y2})
         )
 
     def remove_ride_entrance_exit(
@@ -631,9 +620,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             params["tile_y"] = tile_y
         return _dump(client.call_model(ActionOutcome, "remove_ride_entrance_exit", params))
 
-    def set_track_brake_speed(
-        tile_x: int, tile_y: int, track_type: int, brake_speed: int, z: int | None = None
-    ) -> str:
+    def set_track_brake_speed(tile_x: int, tile_y: int, track_type: int, brake_speed: int, z: int | None = None) -> str:
         """Adjust brake or booster speed on an existing coaster track piece.
 
         Args:
@@ -803,9 +790,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             staff_id: Staff entity ID.
             costume: Peep animation costume index.
         """
-        return _dump(
-            client.call_model(ActionOutcome, "set_staff_costume", {"staff_id": staff_id, "costume": costume})
-        )
+        return _dump(client.call_model(ActionOutcome, "set_staff_costume", {"staff_id": staff_id, "costume": costume}))
 
     def set_staff_name(staff_id: int, name: str) -> str:
         """Rename a staff member.
@@ -814,9 +799,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             staff_id: Staff entity ID.
             name: New staff name.
         """
-        return _dump(
-            client.call_model(ActionOutcome, "set_staff_name", {"staff_id": staff_id, "name": name})
-        )
+        return _dump(client.call_model(ActionOutcome, "set_staff_name", {"staff_id": staff_id, "name": name}))
 
     def place_banner(
         tile_x: int,
@@ -972,9 +955,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             params["ride_type"] = ride_type
         return _dump(client.call_model(ActionOutcome, "place_track_sequence", params))
 
-    def list_available_scenery(
-        object_type: str = "small_scenery", invented_only: bool = True, limit: int = 100
-    ) -> str:
+    def list_available_scenery(object_type: str = "small_scenery", invented_only: bool = True, limit: int = 100) -> str:
         """List loaded small scenery, large scenery, or wall objects.
 
         Args:
@@ -1325,9 +1306,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             x2: End tile X.
             y2: End tile Y.
         """
-        return _dump(
-            client.call_model(ActionOutcome, "buy_land", {"x1": x1, "y1": y1, "x2": x2, "y2": y2})
-        )
+        return _dump(client.call_model(ActionOutcome, "buy_land", {"x1": x1, "y1": y1, "x2": x2, "y2": y2}))
 
     def list_available_surfaces() -> str:
         """List loaded terrain surface textures (grass, sand, dirt, rock, etc.) and cliff edge styles."""
@@ -1369,9 +1348,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             )
         )
 
-    def smooth_land(
-        x1: int, y1: int, x2: int, y2: int, is_lowering: bool = False, selection_type: int = 4
-    ) -> str:
+    def smooth_land(x1: int, y1: int, x2: int, y2: int, is_lowering: bool = False, selection_type: int = 4) -> str:
         """Smooth/slope terrain tiles in a rectangle using the mountain/smoothing tool.
 
         Args:
@@ -1397,9 +1374,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             )
         )
 
-    def flatten_land(
-        x1: int, y1: int, x2: int, y2: int, target_z: int | None = None
-    ) -> str:
+    def flatten_land(x1: int, y1: int, x2: int, y2: int, target_z: int | None = None) -> str:
         """Level a hilly tile rectangle (up to 12x12) to uniform elevation using normal player land actions.
 
         Args:
@@ -1448,9 +1423,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             x2: End tile X.
             y2: End tile Y.
         """
-        return _dump(
-            client.call_model(ActionOutcome, "raise_water", {"x1": x1, "y1": y1, "x2": x2, "y2": y2})
-        )
+        return _dump(client.call_model(ActionOutcome, "raise_water", {"x1": x1, "y1": y1, "x2": x2, "y2": y2}))
 
     def lower_water(x1: int, y1: int, x2: int, y2: int) -> str:
         """Lower water level in a tile basin rectangle.
@@ -1461,9 +1434,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             x2: End tile X.
             y2: End tile Y.
         """
-        return _dump(
-            client.call_model(ActionOutcome, "lower_water", {"x1": x1, "y1": y1, "x2": x2, "y2": y2})
-        )
+        return _dump(client.call_model(ActionOutcome, "lower_water", {"x1": x1, "y1": y1, "x2": x2, "y2": y2}))
 
     def fire_staff(staff_id: int) -> str:
         """Fire a staff member by entity ID.
@@ -1480,13 +1451,9 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             staff_id: Staff entity ID.
             orders: Orders bitmask.
         """
-        return _dump(
-            client.call_model(ActionOutcome, "set_staff_orders", {"staff_id": staff_id, "orders": orders})
-        )
+        return _dump(client.call_model(ActionOutcome, "set_staff_orders", {"staff_id": staff_id, "orders": orders}))
 
-    def set_staff_patrol(
-        staff_id: int, x1: int, y1: int, x2: int, y2: int, mode: str = "set"
-    ) -> str:
+    def set_staff_patrol(staff_id: int, x1: int, y1: int, x2: int, y2: int, mode: str = "set") -> str:
         """Set, unset, or clear a staff member's patrol area rectangle in tile coordinates.
 
         Args:
@@ -1565,9 +1532,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             )
         )
 
-    def place_footpath_addition(
-        tile_x: int, tile_y: int, object_index: int, z: int | None = None
-    ) -> str:
+    def place_footpath_addition(tile_x: int, tile_y: int, object_index: int, z: int | None = None) -> str:
         """Place a bench, litter bin, lamp, or queue TV on an existing footpath tile.
 
         Args:
@@ -1672,9 +1637,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             params["days"] = days
         if speed is not None:
             params["speed"] = speed
-        return _dump(
-            client.call_model(StepSimulationResult, "step_simulation", params, timeout=120.0)
-        )
+        return _dump(client.call_model(StepSimulationResult, "step_simulation", params, timeout=120.0))
 
     def raw_query_action(action: str, args_json: str) -> str:
         """Dry-run any raw OpenRCT2 Plugin API GameAction without mutating state.
@@ -1684,9 +1647,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             args_json: JSON object string of raw OpenRCT2 action arguments.
         """
         args = json.loads(args_json)
-        return _dump(
-            client.call_model(ActionOutcome, "query_action", {"action": action, "args": args})
-        )
+        return _dump(client.call_model(ActionOutcome, "query_action", {"action": action, "args": args}))
 
     def raw_execute_action(action: str, args_json: str) -> str:
         """Execute any raw OpenRCT2 Plugin API GameAction directly.
@@ -1696,9 +1657,7 @@ def build_agy_tools(client: OpenRCT2Client) -> list[Callable[..., str]]:
             args_json: JSON object string of raw OpenRCT2 action arguments.
         """
         args = json.loads(args_json)
-        return _dump(
-            client.call_model(ActionOutcome, "execute_action", {"action": action, "args": args})
-        )
+        return _dump(client.call_model(ActionOutcome, "execute_action", {"action": action, "args": args}))
 
     return [
         ping_openrct2,
@@ -1810,9 +1769,7 @@ def build_mcp_server_config(
         ) from exc
 
     resolved_bridge = (
-        Path(bridge_dir)
-        if bridge_dir is not None
-        else Path(__file__).resolve().parents[3] / "rct-agent-bridge"
+        Path(bridge_dir) if bridge_dir is not None else Path(__file__).resolve().parents[3] / "rct-agent-bridge"
     )
     mcp_entry = resolved_bridge / "dist" / "mcp" / "index.js"
     args = [str(mcp_entry), "--host", host, "--port", str(port)]
