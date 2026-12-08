@@ -1,0 +1,400 @@
+from __future__ import annotations
+
+import contextlib
+import json
+import socket
+import threading
+from collections.abc import Iterator
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from rct_agent.agy import build_agy_tools
+from rct_agent.client import AsyncOpenRCT2Client, OpenRCT2Client, OpenRCT2RpcError
+from rct_agent.runner import _build_turn_prompt, _collect_turn_snapshot, _resolve_backend
+
+
+class _RecordingMockBridge:
+    """In-process TCP NDJSON bridge recording every RPC call and supporting scripted responses."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.error_methods: dict[str, tuple[int, str]] = {}
+        self._stop = threading.Event()
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self.port = self._sock.getsockname()[1]
+        self._sock.listen(8)
+        self._sock.settimeout(0.2)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _response_for(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "get_map_overview":
+            return {
+                "width": 100,
+                "height": 100,
+                "park_entrances": [{"tile_x": 50, "tile_y": 20, "z": 96, "direction": 1}],
+                "owned_bounds": {"min_x": 20, "min_y": 20, "max_x": 80, "max_y": 80, "owned_tile_count": 3600},
+                "land_price": 250,
+                "construction_rights_price": 150,
+                "land_for_sale": {
+                    "min_x": 81,
+                    "min_y": 20,
+                    "max_x": 90,
+                    "max_y": 80,
+                    "tile_count": 600,
+                    "adjacent_sample_rect": {
+                        "x1": 81,
+                        "y1": 40,
+                        "x2": 84,
+                        "y2": 43,
+                        "tiles": 16,
+                        "estimated_cost": 4000,
+                    },
+                },
+                "construction_rights_for_sale": None,
+                "num_rides": 4,
+                "num_guests": 180,
+                "num_staff": 5,
+                "num_litter": 0,
+            }
+        if method == "get_park_summary":
+            return {
+                "park_name": "Test Park",
+                "scenario_name": "Forest Frontiers",
+                "scenario_details": "Have 250 guests by October Year 1.",
+                "scenario_status": "inProgress",
+                "objective": {
+                    "type": "guestsBy",
+                    "guests": 250,
+                    "year": 1,
+                    "length": 0,
+                    "excitement": 0,
+                    "park_value": 0,
+                    "monthly_income": 0,
+                },
+                "date": {
+                    "year": 1,
+                    "month": 4,
+                    "day": 10,
+                    "ticks_elapsed": 500,
+                    "months_elapsed": 4,
+                    "month_progress": 0,
+                },
+                "cash": 42000,
+                "bank_loan": 100000,
+                "max_bank_loan": 100000,
+                "park_rating": 880,
+                "park_rating_warning_days": 0,
+                "guests": 180,
+                "suggested_guest_maximum": 300,
+                "entrance_fee": 100,
+                "park_value": 95000,
+                "company_value": 37000,
+                "park_size": 3600,
+                "is_open": True,
+                "no_money": False,
+                "free_park_entry": False,
+                "unlock_all_prices": False,
+                "num_rides": 4,
+                "num_staff": 5,
+                "weather": {"current": "sunny", "temperature": 22, "next": "sunny", "next_temperature": 22},
+                "recent_messages": [],
+                "objective_progress": {
+                    "scenario_name": "Forest Frontiers",
+                    "scenario_status": "inProgress",
+                    "objective_type": "guestsBy",
+                    "summary": "Have 250 guests by Oct Y1",
+                    "current_value": 180,
+                    "target_value": 250,
+                    "remaining": 70,
+                    "percent_complete": 72,
+                    "has_deadline": True,
+                    "deadline_year": 1,
+                    "months_remaining": 4,
+                    "urgency": "normal",
+                    "park_rating": 880,
+                    "rating_ok": True,
+                    "recommended_actions": ["Add a coaster"],
+                },
+            }
+        if method == "get_guest_summary":
+            return {
+                "total_guests": 180,
+                "avg_happiness": 200,
+                "avg_energy": 180,
+                "avg_hunger": 150,
+                "avg_thirst": 150,
+                "avg_nausea": 10,
+                "avg_toilet": 150,
+                "guests_lost": 0,
+                "top_thoughts": [{"thought": "This park is really clean and tidy", "count": 40}],
+            }
+        if method == "list_rides":
+            return {
+                "rides": [
+                    {
+                        "id": 0,
+                        "name": "Merry-Go-Round 1",
+                        "type": 33,
+                        "category": "gentle",
+                        "classification": "ride",
+                        "status": "open",
+                        "price": [15],
+                        "excitement": 120,
+                        "intensity": 60,
+                        "nausea": 50,
+                        "total_customers": 50,
+                        "guest_count": 6,
+                        "total_profit": 400,
+                        "running_cost": 20,
+                        "value": 300,
+                        "age": 2,
+                        "downtime": 0,
+                        "reliability": 98,
+                        "num_vehicles": 1,
+                    }
+                ]
+            }
+        if method == "list_available_rides":
+            return {
+                "rides": [
+                    {
+                        "object_index": 0,
+                        "identifier": "rct2.ride.steam",
+                        "name": "Steam Trains",
+                        "description": "",
+                        "ride_types": [5],
+                        "primary_ride_type": 5,
+                        "ride_type_name": "Miniature Railway",
+                        "category": "transport",
+                        "invented": True,
+                        "is_stall": False,
+                        "flat_track_type": None,
+                        "footprint": None,
+                        "special_elements": [],
+                        "max_height": 10,
+                        "min_drop_height": None,
+                        "min_num_drops": None,
+                    }
+                ]
+            }
+        if method == "list_staff":
+            return {
+                "staff": [
+                    {
+                        "id": 1,
+                        "name": "Handyman 1",
+                        "staff_type": "handyman",
+                        "orders": 7,
+                        "tile_x": 50,
+                        "tile_y": 25,
+                        "z": 96,
+                    },
+                    {
+                        "id": 2,
+                        "name": "Mechanic 1",
+                        "staff_type": "mechanic",
+                        "orders": 3,
+                        "tile_x": 51,
+                        "tile_y": 25,
+                        "z": 96,
+                    },
+                ]
+            }
+        if method == "audit_park_hygiene":
+            return {
+                "scenery_tile_count": 32,
+                "wall_tile_count": 18,
+                "stranded_path_tiles": [],
+                "orphan_queue_tiles": [],
+                "dead_end_stubs": [],
+                "double_wide_path_tiles": [],
+                "trapping_banners": [],
+                "unconnected_rides": [],
+                "closed_empty_rides": [],
+                "undecorated_rides": [{"ride_id": 0, "name": "Merry-Go-Round 1", "nearby_scenery": 1}],
+                "unhoused_stations": [{"ride_id": 2, "name": "Woodie 1"}],
+            }
+        if method == "decorate_ride":
+            return {"ok": True, "style": params.get("style", "garden"), "total_placed": 12, "total_cost": 450}
+        if method == "step_simulation":
+            return {
+                "ok": True,
+                "days_advanced": params.get("days", 3),
+                "ticks_advanced": 1000,
+                "paused": True,
+                "game_speed": params.get("speed", 8),
+                "scenario_status": "inProgress",
+                "date": {
+                    "year": 1,
+                    "month": 4,
+                    "day": 13,
+                    "ticks_elapsed": 1500,
+                    "months_elapsed": 4,
+                    "month_progress": 0,
+                },
+                "park_summary": self._response_for("get_park_summary", {}),
+                "events": [],
+            }
+        return {"ok": True, "echo_method": method, "echo_params": params}
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with conn:
+                buf = b""
+                while not self._stop.is_set():
+                    try:
+                        chunk = conn.recv(65536)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        if not line.strip():
+                            continue
+                        req = json.loads(line.decode("utf-8"))
+                        method = req["method"]
+                        params = req.get("params") or {}
+                        self.calls.append((method, params))
+                        if method in self.error_methods:
+                            code, msg = self.error_methods[method]
+                            resp: dict[str, Any] = {
+                                "jsonrpc": "2.0",
+                                "id": req["id"],
+                                "error": {"code": code, "message": msg},
+                            }
+                        else:
+                            resp = {"jsonrpc": "2.0", "id": req["id"], "result": self._response_for(method, params)}
+                        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+
+    def close(self) -> None:
+        self._stop.set()
+        with contextlib.suppress(OSError):
+            self._sock.close()
+        self._thread.join(timeout=2.0)
+
+
+@pytest.fixture()
+def recording_bridge() -> Iterator[_RecordingMockBridge]:
+    srv = _RecordingMockBridge()
+    try:
+        yield srv
+    finally:
+        srv.close()
+
+
+def test_agy_architecture_land_and_management_tools(recording_bridge: _RecordingMockBridge) -> None:
+    with OpenRCT2Client(port=recording_bridge.port) as client:
+        tools = {fn.__name__: fn for fn in build_agy_tools(client)}
+
+        sb = json.loads(tools["build_station_building"](ride_id=3, enclose_booths=True, height_tiers=2))
+        assert sb["ok"] is True
+        assert sb["echo_method"] == "build_station_building"
+        assert sb["echo_params"]["enclose_booths"] is True
+
+        rb = json.loads(tools["build_ride_building"](ride_id=3, mode="track_passthrough", width=4, height=3))
+        assert rb["ok"] is True
+        assert rb["echo_method"] == "build_ride_building"
+        assert rb["echo_params"]["mode"] == "track_passthrough"
+
+        fc = json.loads(tools["build_food_court"](scenery_group="medieval", add_roofs=True))
+        assert fc["ok"] is True
+        assert fc["echo_method"] == "build_food_court"
+
+        gp = json.loads(tools["build_garden_plaza"](size=7))
+        assert gp["ok"] is True
+        assert gp["echo_params"]["size"] == 7
+
+        ts = json.loads(tools["build_themed_structure"](kind="gateway", tile_x=40, tile_y=30, text="CASTLE"))
+        assert ts["ok"] is True
+        assert ts["echo_params"]["text"] == "CASTLE"
+
+        bl = json.loads(tools["buy_land"](x1=81, y1=40, x2=84, y2=43))
+        assert bl["ok"] is True
+        bcr = json.loads(tools["buy_construction_rights"](x1=81, y1=40, x2=84, y2=43))
+        assert bcr["ok"] is True
+
+        dec = json.loads(tools["decorate_ride"](ride_id=0, style="garden", density="medium"))
+        assert dec["ok"] is True
+
+        st = json.loads(tools["step_simulation"](days=5, speed=8))
+        assert st["days_advanced"] == 5
+
+        ov = json.loads(tools["get_map_overview"]())
+        assert ov["land_price"] == 250
+        assert ov["land_for_sale"]["tile_count"] == 600
+
+
+async def test_clients_raise_rpc_error_on_bridge_failure(recording_bridge: _RecordingMockBridge) -> None:
+    recording_bridge.error_methods["set_park_open"] = (-32001, "Agent Bridge is in Observe Only mode.")
+
+    with OpenRCT2Client(port=recording_bridge.port) as sync_client, pytest.raises(OpenRCT2RpcError) as exc_sync:
+        sync_client.call_raw("set_park_open", {"open": True})
+    assert exc_sync.value.code == -32001
+
+    async with AsyncOpenRCT2Client(port=recording_bridge.port) as async_client:
+        with pytest.raises(OpenRCT2RpcError) as exc_async:
+            await async_client.call_raw("set_park_open", {"open": True})
+        assert exc_async.value.code == -32001
+
+
+def test_collect_turn_snapshot_full_and_partial_resilience(recording_bridge: _RecordingMockBridge) -> None:
+    with OpenRCT2Client(port=recording_bridge.port) as client:
+        snap_str = _collect_turn_snapshot(client, include_map_overview=True)
+        assert snap_str is not None
+        snap = json.loads(snap_str)
+        assert snap["scenario"] == "Forest Frontiers"
+        assert snap["park_rating"] == 880
+        assert snap["map"]["land_price"] == 250
+        assert snap["map"]["land_for_sale"]["tile_count"] == 600
+        assert snap["hygiene"]["wall_tiles"] == 18
+        assert "transport" in snap["missing_categories"]
+
+        # Snapshot remains resilient even if secondary hygiene & staff RPCs fail!
+        recording_bridge.error_methods["audit_park_hygiene"] = (-32000, "temporary error")
+        recording_bridge.error_methods["list_staff"] = (-32000, "temporary error")
+        partial = json.loads(_collect_turn_snapshot(client, include_map_overview=False) or "{}")
+        assert partial["scenario"] == "Forest Frontiers"
+        assert "hygiene" not in partial
+
+
+def test_build_turn_prompt_variants_and_backend_resolution() -> None:
+    p_stepped = _build_turn_prompt(
+        2,
+        "enabled",
+        is_first_agy_turn=True,
+        headless=True,
+        scenario_name="Forest Frontiers",
+        step_days=10,
+        live_snapshot='{"park":{"rating":900}}',
+    )
+    assert "STEPPED HEADLESS SCENARIO MODE" in p_stepped
+    assert "LIVE PARK SNAPSHOT" in p_stepped
+    assert "build_ride_building" in p_stepped
+
+    p_observe = _build_turn_prompt(1, "observe_only")
+    assert "Observe Only mode" in p_observe
+
+    p_handoff = _build_turn_prompt(5, "enabled", handoff_note="Built 2 coasters", live_snapshot='{"park":{}}')
+    assert "Built 2 coasters" in p_handoff
+
+    assert _resolve_backend("sdk", vertex=False) == "sdk"
+    assert _resolve_backend("agy-cli", vertex=False) == "agy-cli"
+    assert _resolve_backend("auto", vertex=True) == "sdk"
+    with (
+        patch.dict("os.environ", {"GEMINI_API_KEY": ""}, clear=False),
+        patch("shutil.which", return_value="/usr/bin/agy"),
+    ):
+        assert _resolve_backend("auto", vertex=False) == "agy-cli"
