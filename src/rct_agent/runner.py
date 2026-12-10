@@ -8,8 +8,9 @@ import os
 import shutil
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
@@ -48,7 +49,7 @@ from .scenarios import (
     discover_scenarios,
     resolve_scenario,
 )
-from .timelapse import TimelapseRecorder
+from .timelapse import RawRpcClient, TimelapseRecorder
 
 BackendKind = Literal["auto", "agy-cli", "sdk"]
 NON_TERMINAL_OBJECTIVES = {"haveFun", "buildTheBest", "none"}
@@ -271,7 +272,7 @@ def build_sdk_agent_config(
 
 async def _wait_between_turns(
     *,
-    client: OpenRCT2Client,
+    client: RawRpcClient,
     session: HeadlessOpenRCT2Session | None,
     interval_seconds: float,
     step_days: int,
@@ -294,7 +295,7 @@ async def _wait_between_turns(
                     "pause_after": True,
                     "stop_on_scenario_end": stop_on_scenario_end,
                 },
-                180.0,
+                timeout=180.0,
             )
             sc_status = step_res.get("scenario_status") or (step_res.get("park_summary") or {}).get(
                 "scenario_status", "inProgress"
@@ -339,20 +340,233 @@ async def _wait_between_turns(
     return None, last_status
 
 
+class BridgeLoopClient(RawRpcClient, Protocol):
+    """Minimal bridge client interface required by the autonomous runner loop."""
+
+    def close(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class TurnExecution:
+    """Normalized output of a single agent turn regardless of backend."""
+
+    report: AgentTurnReport | None
+    raw_text: str = ""
+    label_suffix: str = ""
+
+
+class TurnBackend(Protocol):
+    """Strategy protocol encapsulating one agent backend (`agy-cli` or Python SDK)."""
+
+    name: str
+
+    async def __aenter__(self) -> TurnBackend: ...
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None: ...
+
+    def prepare_turn(self, turn: int) -> tuple[bool, str | None, bool]:
+        """Return `(is_first_system_turn, handoff_note, include_map_overview)`."""
+        ...
+
+    async def run_turn(self, prompt: str) -> TurnExecution: ...
+
+
+class AgyCliBackend:
+    """TurnBackend strategy delegating each turn to the local `agy` CLI subprocess."""
+
+    name = "agy-cli"
+
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int,
+        user_data_path: str | None,
+        model: str | None,
+        effort: str,
+        conversation_id: str | None,
+        rotate_every: int,
+    ) -> None:
+        self._host = host
+        self._port = port
+        self._user_data_path = user_data_path
+        self._model = model
+        self._effort = effort
+        self._active_conv_id = conversation_id
+        self._rotate_every = rotate_every
+        self._turns_in_conv = 0
+        self._last_handoff: str | None = None
+        self._schema_json = json.dumps(AgentTurnReport.model_json_schema(), separators=(",", ":"))
+
+    async def __aenter__(self) -> AgyCliBackend:
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        return None
+
+    def prepare_turn(self, turn: int) -> tuple[bool, str | None, bool]:
+        if self._rotate_every > 0 and self._turns_in_conv >= self._rotate_every:
+            print(
+                f"[rct-agent] Rotating agy conversation after {self._turns_in_conv} turns to keep latency fast.",
+                flush=True,
+            )
+            self._active_conv_id = None
+            self._turns_in_conv = 0
+        is_fresh = self._active_conv_id is None
+        return is_fresh, (self._last_handoff if is_fresh else None), (turn == 1 or is_fresh)
+
+    async def run_turn(self, prompt: str) -> TurnExecution:
+        cli_res, report = await _run_agy_cli_turn(
+            prompt=prompt,
+            conversation_id=self._active_conv_id,
+            model=self._model,
+            effort=self._effort,
+            schema_json=self._schema_json,
+            port=self._port,
+            host=self._host,
+            user_data_path=self._user_data_path,
+        )
+        if cli_res.conversation_id:
+            self._active_conv_id = cli_res.conversation_id
+        self._turns_in_conv += 1
+        if report is not None:
+            self._last_handoff = (
+                f"Rating={report.park_rating}, Cash={report.cash}, Guests={report.guests}. "
+                f"Recent: {'; '.join(report.actions_taken[-2:])}. Next priority: {report.next_priority}"
+            )
+        suffix = f" (conv={self._active_conv_id})" if report is not None else ""
+        return TurnExecution(report=report, raw_text=cli_res.response, label_suffix=suffix)
+
+
+class SdkAgentBackend:
+    """TurnBackend strategy running turns via the Google Antigravity Python SDK."""
+
+    name = "sdk"
+
+    def __init__(
+        self,
+        *,
+        client: OpenRCT2Client,
+        host: str,
+        port: int,
+        user_data_path: str | None,
+        tool_mode: Literal["mcp", "python"],
+        vertex: bool,
+        project: str | None,
+        location: str | None,
+        model: str | None,
+    ) -> None:
+        self._client = client
+        self._host = host
+        self._port = port
+        self._user_data_path = user_data_path
+        self._tool_mode: Literal["mcp", "python"] = tool_mode
+        self._vertex = vertex
+        self._project = project
+        self._location = location
+        self._model = model
+        self._agent_cm: Any = None
+        self._agent: Any = None
+
+    async def __aenter__(self) -> SdkAgentBackend:
+        from google.antigravity import Agent
+
+        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        if not self._vertex and not api_key:
+            print(
+                "Missing GEMINI_API_KEY for --backend sdk.\n"
+                "Get a Gemini API key at: https://aistudio.google.com/app/api-keys\n"
+                "Then export GEMINI_API_KEY='...' (or add it to .env in this repo) and re-run.\n"
+                "Alternatively, pass --vertex (ADC or Express API key) or --backend agy-cli.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+        skills_dir = _find_skills_dir()
+        print(
+            f"[rct-agent] SDK tool mode: {self._tool_mode} | Skills: {skills_dir or 'none'}",
+            flush=True,
+        )
+        config = build_sdk_agent_config(
+            client=self._client,
+            host=self._host,
+            port=self._port,
+            user_data_path=self._user_data_path,
+            tool_mode=self._tool_mode,
+            vertex=self._vertex,
+            project=self._project,
+            location=self._location,
+            model=self._model,
+            api_key=api_key,
+            skills_dir=skills_dir,
+        )
+        self._agent_cm = Agent(config)
+        self._agent = await self._agent_cm.__aenter__()
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self._agent_cm is not None:
+            await self._agent_cm.__aexit__(exc_type, exc, tb)
+            self._agent_cm = None
+            self._agent = None
+
+    def prepare_turn(self, turn: int) -> tuple[bool, str | None, bool]:
+        return False, None, (turn == 1)
+
+    async def run_turn(self, prompt: str) -> TurnExecution:
+        response = await self._agent.chat(prompt)
+        raw_report = await response.structured_output()
+        if raw_report:
+            return TurnExecution(report=AgentTurnReport.model_validate(raw_report))
+        return TurnExecution(report=None, raw_text=await response.text())
+
+
+@dataclass
+class RunnerConfig:
+    """Configuration bundle for `run_realtime_loop`."""
+
+    backend: BackendKind = "auto"
+    host: str = "127.0.0.1"
+    port: int = 9876
+    user_data_path: str | None = None
+    interval_seconds: float = 3.0
+    max_turns: int | None = None
+    vertex: bool = False
+    project: str | None = None
+    location: str | None = None
+    model: str | None = None
+    effort: str = "low"
+    conversation_id: str | None = None
+    rotate_every: int = 8
+    tool_mode: Literal["mcp", "python"] = "mcp"
+    stop_on_scenario_end: bool = False
+    step_days: int = 0
+    game_speed: int = 2
+    save_dir: Path | None = None
+    save_results: bool = True
+    timelapse: bool = False
+    timelapse_every: int = 1
+    timelapse_fps: float = 5.0
+    timelapse_zoom: int = 2
+    timelapse_width: int = 1200
+    keep_timelapse_frames: bool = False
+
+
 async def run_realtime_loop(
     *,
-    backend: BackendKind,
-    host: str,
-    port: int,
-    user_data_path: str | None,
-    interval_seconds: float,
-    max_turns: int | None,
-    vertex: bool,
-    project: str | None,
-    location: str | None,
-    model: str | None,
-    effort: str,
-    conversation_id: str | None,
+    config: RunnerConfig | None = None,
+    backend: BackendKind = "auto",
+    host: str = "127.0.0.1",
+    port: int = 9876,
+    user_data_path: str | None = None,
+    interval_seconds: float = 3.0,
+    max_turns: int | None = None,
+    vertex: bool = False,
+    project: str | None = None,
+    location: str | None = None,
+    model: str | None = None,
+    effort: str = "low",
+    conversation_id: str | None = None,
     rotate_every: int = 8,
     tool_mode: Literal["mcp", "python"] = "mcp",
     stop_on_scenario_end: bool = False,
@@ -368,26 +582,55 @@ async def run_realtime_loop(
     timelapse_zoom: int = 2,
     timelapse_width: int = 1200,
     keep_timelapse_frames: bool = False,
+    client: BridgeLoopClient | None = None,
+    turn_backend: TurnBackend | None = None,
 ) -> HeadlessRunSummary | None:
+    cfg = config or RunnerConfig(
+        backend=backend,
+        host=host,
+        port=port,
+        user_data_path=user_data_path,
+        interval_seconds=interval_seconds,
+        max_turns=max_turns,
+        vertex=vertex,
+        project=project,
+        location=location,
+        model=model,
+        effort=effort,
+        conversation_id=conversation_id,
+        rotate_every=rotate_every,
+        tool_mode=tool_mode,
+        stop_on_scenario_end=stop_on_scenario_end,
+        step_days=step_days,
+        game_speed=game_speed,
+        save_dir=save_dir,
+        save_results=save_results,
+        timelapse=timelapse,
+        timelapse_every=timelapse_every,
+        timelapse_fps=timelapse_fps,
+        timelapse_zoom=timelapse_zoom,
+        timelapse_width=timelapse_width,
+        keep_timelapse_frames=keep_timelapse_frames,
+    )
     _load_dotenv_if_present()
-    chosen = _resolve_backend(backend, vertex)
+    chosen = turn_backend.name if turn_backend is not None else _resolve_backend(cfg.backend, cfg.vertex)
     is_headless = headless_session is not None
-    effective_stop = stop_on_scenario_end or is_headless
-    effective_port = headless_session.port if headless_session is not None else port
+    effective_stop = cfg.stop_on_scenario_end or is_headless
+    effective_port = headless_session.port if headless_session is not None else cfg.port
     effective_user_data = (
         str(headless_session.temp_dir)
         if headless_session is not None and headless_session.temp_dir is not None
-        else user_data_path
+        else cfg.user_data_path
     )
 
     mode_label = f"headless ({scenario.name})" if is_headless and scenario else "live"
     cadence_label = (
-        f"step={step_days}d @ speed={game_speed}"
-        if step_days > 0
-        else f"continuous @ speed={game_speed}, interval={interval_seconds}s"
+        f"step={cfg.step_days}d @ speed={cfg.game_speed}"
+        if cfg.step_days > 0
+        else f"continuous @ speed={cfg.game_speed}, interval={cfg.interval_seconds}s"
     )
     print(
-        f"[rct-agent] Mode: {mode_label} ({cadence_label}) | Backend: {chosen} | Bridge: {host}:{effective_port}",
+        f"[rct-agent] Mode: {mode_label} ({cadence_label}) | Backend: {chosen} | Bridge: {cfg.host}:{effective_port}",
         flush=True,
     )
     if is_headless and chosen == "agy-cli" and effective_port != 9876:
@@ -397,15 +640,20 @@ async def run_realtime_loop(
             flush=True,
         )
 
-    client = OpenRCT2Client(host=host, port=effective_port, user_data_path=effective_user_data)
+    owns_client = client is None
+    active_client: BridgeLoopClient = (
+        client
+        if client is not None
+        else OpenRCT2Client(host=cfg.host, port=effective_port, user_data_path=effective_user_data)
+    )
     started_at = time.monotonic()
     turn = 0
     final_outcome: Literal["won", "lost", "max_turns", "interrupted", "process_exited"] | None = None
     last_scenario_status = "inProgress"
     scenario_name = scenario.name if scenario else None
     timelapse_recorder: TimelapseRecorder | None = None
-    safe_timelapse_every = max(1, timelapse_every)
-    if timelapse and is_headless and save_results:
+    safe_timelapse_every = max(1, cfg.timelapse_every)
+    if cfg.timelapse and is_headless and cfg.save_results:
         frames_dir = (
             (headless_session.temp_dir / "timelapse_frames")
             if headless_session is not None and headless_session.temp_dir is not None
@@ -413,14 +661,14 @@ async def run_realtime_loop(
         )
         timelapse_recorder = TimelapseRecorder(
             frames_dir=frames_dir,
-            zoom=timelapse_zoom,
-            max_width=timelapse_width,
-            fps=timelapse_fps,
-            keep_frames=keep_timelapse_frames,
+            zoom=cfg.timelapse_zoom,
+            max_width=cfg.timelapse_width,
+            fps=cfg.timelapse_fps,
+            keep_frames=cfg.keep_timelapse_frames,
         )
         print(
             f"[rct-agent] Timelapse recording enabled (every {safe_timelapse_every} turn(s), "
-            f"zoom={timelapse_zoom}, {timelapse_fps:.1f} fps, width<={timelapse_width}px)",
+            f"zoom={cfg.timelapse_zoom}, {cfg.timelapse_fps:.1f} fps, width<={cfg.timelapse_width}px)",
             flush=True,
         )
 
@@ -430,11 +678,11 @@ async def run_realtime_loop(
         data = park_data
         if data is None:
             try:
-                data = client.call_raw("get_park_summary", timeout=4.0)
+                data = active_client.call_raw("get_park_summary", timeout=4.0)
             except Exception:
                 data = {}
         label = _format_timelapse_label(scenario_name or "OpenRCT2 Park", frame_turn, data)
-        captured = timelapse_recorder.capture_live(client, headless_session, label=label)
+        captured = timelapse_recorder.capture_live(active_client, headless_session, label=label)
         if captured is not None:
             print(
                 f"[rct-agent] Captured timelapse frame #{len(timelapse_recorder.frame_paths)} ({label})",
@@ -443,7 +691,7 @@ async def run_realtime_loop(
 
     if is_headless:
         try:
-            init_park = client.call_raw("get_park_summary", timeout=5.0)
+            init_park = active_client.call_raw("get_park_summary", timeout=5.0)
             scenario_name = init_park.get("scenario_name") or scenario_name
             obj_prog = init_park.get("objective_progress") or {}
             obj_type = obj_prog.get("objective_type") or (init_park.get("objective") or {}).get("type", "")
@@ -466,27 +714,49 @@ async def run_realtime_loop(
             print(f"[rct-agent] Warning: could not read initial park summary ({exc})", flush=True)
 
     async def _prepare_stepped_turn() -> None:
-        if step_days > 0:
+        if cfg.step_days > 0:
             with contextlib.suppress(Exception):
-                client.call_raw("set_paused", {"paused": True, "allow_build_while_paused": True}, timeout=3.0)
+                active_client.call_raw("set_paused", {"paused": True, "allow_build_while_paused": True}, timeout=3.0)
 
-    if is_headless and step_days > 0:
+    if is_headless and cfg.step_days > 0:
         await _prepare_stepped_turn()
 
-    try:
-        if chosen == "agy-cli":
-            schema_json = json.dumps(AgentTurnReport.model_json_schema(), separators=(",", ":"))
-            active_conv_id = conversation_id
-            turns_in_conv = 0
-            last_handoff: str | None = None
+    if turn_backend is not None:
+        active_backend: TurnBackend = turn_backend
+    elif chosen == "agy-cli":
+        active_backend = AgyCliBackend(
+            host=cfg.host,
+            port=effective_port,
+            user_data_path=effective_user_data,
+            model=cfg.model,
+            effort=cfg.effort,
+            conversation_id=cfg.conversation_id,
+            rotate_every=cfg.rotate_every,
+        )
+    else:
+        if not isinstance(active_client, OpenRCT2Client):
+            raise TypeError("SdkAgentBackend requires an OpenRCT2Client instance")
+        active_backend = SdkAgentBackend(
+            client=active_client,
+            host=cfg.host,
+            port=effective_port,
+            user_data_path=effective_user_data,
+            tool_mode=cfg.tool_mode,
+            vertex=cfg.vertex,
+            project=cfg.project,
+            location=cfg.location,
+            model=cfg.model,
+        )
 
-            while max_turns is None or turn < max_turns:
+    try:
+        async with active_backend:
+            while cfg.max_turns is None or turn < cfg.max_turns:
                 if headless_session is not None and not headless_session.is_alive():
                     final_outcome = "process_exited"
                     break
 
                 try:
-                    status = client.call_raw("get_game_status")
+                    status = active_client.call_raw("get_game_status")
                 except (ConnectionError, OSError, OpenRCT2RpcError) as exc:
                     if headless_session is not None and not headless_session.is_alive():
                         final_outcome = "process_exited"
@@ -518,67 +788,44 @@ async def run_realtime_loop(
 
                 await _prepare_stepped_turn()
 
-                if rotate_every > 0 and turns_in_conv >= rotate_every:
-                    print(
-                        f"[rct-agent] Rotating agy conversation after {turns_in_conv} turns to keep latency fast.",
-                        flush=True,
-                    )
-                    active_conv_id = None
-                    turns_in_conv = 0
-
                 turn += 1
-                is_fresh = active_conv_id is None
-                live_snapshot = _collect_turn_snapshot(client, include_map_overview=(turn == 1 or is_fresh))
+                is_first_system, handoff_note, include_map_overview = active_backend.prepare_turn(turn)
+                live_snapshot = _collect_turn_snapshot(active_client, include_map_overview=include_map_overview)
                 prompt = _build_turn_prompt(
                     turn,
                     bridge_mode,
-                    is_first_agy_turn=is_fresh,
-                    handoff_note=last_handoff if is_fresh else None,
+                    is_first_agy_turn=is_first_system,
+                    handoff_note=handoff_note,
                     headless=is_headless,
                     scenario_name=scenario_name,
-                    step_days=step_days,
+                    step_days=cfg.step_days,
                     live_snapshot=live_snapshot,
                 )
                 print(
-                    f"\n[rct-agent] === Turn {turn} (agy-cli, bridge={bridge_mode}, "
+                    f"\n[rct-agent] === Turn {turn} ({active_backend.name}, bridge={bridge_mode}, "
                     f"date={_format_date(status.get('date'))}, status={last_scenario_status}) ===",
                     flush=True,
                 )
                 turn_t0 = time.monotonic()
-                cli_res, report = await _run_agy_cli_turn(
-                    prompt=prompt,
-                    conversation_id=active_conv_id,
-                    model=model,
-                    effort=effort,
-                    schema_json=schema_json,
-                    port=effective_port,
-                    host=host,
-                    user_data_path=effective_user_data,
-                )
+                outcome_exec = await active_backend.run_turn(prompt)
                 turn_elapsed = time.monotonic() - turn_t0
-                if cli_res.conversation_id:
-                    active_conv_id = cli_res.conversation_id
-                turns_in_conv += 1
 
                 dur = f"{turn_elapsed:.1f}s"
-                if report:
-                    last_handoff = (
-                        f"Rating={report.park_rating}, Cash={report.cash}, Guests={report.guests}. "
-                        f"Recent: {'; '.join(report.actions_taken[-2:])}. Next priority: {report.next_priority}"
-                    )
-                    print(f"[rct-agent] Turn {turn} done in {dur} (conv={active_conv_id}):", flush=True)
-                    print(report.model_dump_json(indent=2), flush=True)
+                if outcome_exec.report is not None:
+                    print(f"[rct-agent] Turn {turn} done in {dur}{outcome_exec.label_suffix}:", flush=True)
+                    print(outcome_exec.report.model_dump_json(indent=2), flush=True)
                 else:
-                    print(f"[rct-agent] Turn {turn} done in {dur}: {cli_res.response}", flush=True)
+                    print(f"[rct-agent] Turn {turn} done in {dur}: {outcome_exec.raw_text}", flush=True)
 
-                # Re-check win/loss immediately after the agent's actions
                 rescue_mode = False
                 if effective_stop:
                     try:
-                        post_status = client.call_raw("get_game_status", timeout=3.0)
+                        post_status = active_client.call_raw("get_game_status", timeout=3.0)
                         last_scenario_status = post_status.get("scenario_status", last_scenario_status)
                         warn_days = post_status.get("park_rating_warning_days") or 0
-                        if warn_days > 0 or (report is not None and 0 < report.park_rating < 750):
+                        if warn_days > 0 or (
+                            outcome_exec.report is not None and 0 < outcome_exec.report.park_rating < 750
+                        ):
                             rescue_mode = True
                         terminal = classify_scenario_outcome(last_scenario_status)
                         if terminal is not None:
@@ -589,13 +836,13 @@ async def run_realtime_loop(
                             final_outcome = "process_exited"
                             break
 
-                if max_turns is None or turn < max_turns:
+                if cfg.max_turns is None or turn < cfg.max_turns:
                     wait_outcome, last_scenario_status = await _wait_between_turns(
-                        client=client,
+                        client=active_client,
                         session=headless_session,
-                        interval_seconds=interval_seconds,
-                        step_days=step_days,
-                        game_speed=game_speed,
+                        interval_seconds=cfg.interval_seconds,
+                        step_days=cfg.step_days,
+                        game_speed=cfg.game_speed,
                         stop_on_scenario_end=effective_stop,
                         rescue_mode=rescue_mode,
                     )
@@ -605,145 +852,8 @@ async def run_realtime_loop(
                     if turn % safe_timelapse_every == 0:
                         _capture_timelapse_snapshot(turn)
             else:
-                if max_turns is not None:
+                if cfg.max_turns is not None:
                     final_outcome = "max_turns"
-        else:
-            # --- Google Antigravity Python SDK backend ---
-            from google.antigravity import Agent
-
-            api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-            if not vertex and not api_key:
-                print(
-                    "Missing GEMINI_API_KEY for --backend sdk.\n"
-                    "Get a Gemini API key at: https://aistudio.google.com/app/api-keys\n"
-                    "Then export GEMINI_API_KEY='...' (or add it to .env in this repo) and re-run.\n"
-                    "Alternatively, pass --vertex (ADC or Express API key) or --backend agy-cli.",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-
-            skills_dir = _find_skills_dir()
-            print(
-                f"[rct-agent] SDK tool mode: {tool_mode} | Skills: {skills_dir or 'none'}",
-                flush=True,
-            )
-            config = build_sdk_agent_config(
-                client=client,
-                host=host,
-                port=effective_port,
-                user_data_path=effective_user_data,
-                tool_mode=tool_mode,
-                vertex=vertex,
-                project=project,
-                location=location,
-                model=model,
-                api_key=api_key,
-                skills_dir=skills_dir,
-            )
-
-            async with Agent(config) as agent:
-                while max_turns is None or turn < max_turns:
-                    if headless_session is not None and not headless_session.is_alive():
-                        final_outcome = "process_exited"
-                        break
-
-                    try:
-                        status = client.call_raw("get_game_status")
-                    except (ConnectionError, OSError, OpenRCT2RpcError) as exc:
-                        if headless_session is not None and not headless_session.is_alive():
-                            final_outcome = "process_exited"
-                            break
-                        print(f"[rct-agent] Waiting for OpenRCT2 bridge ({exc})...", flush=True)
-                        await asyncio.sleep(2.0)
-                        continue
-
-                    last_scenario_status = status.get("scenario_status", last_scenario_status)
-                    if effective_stop:
-                        terminal = classify_scenario_outcome(last_scenario_status)
-                        if terminal is not None:
-                            final_outcome = terminal
-                            break
-
-                    bridge = status.get("bridge", {})
-                    bridge_mode = bridge.get("mode", "disabled")
-                    game_mode = status.get("game_mode", "title")
-
-                    if bridge_mode == "disabled":
-                        print("[rct-agent] Agent disabled in OpenRCT2 menu; waiting...", flush=True)
-                        await asyncio.sleep(3.0)
-                        continue
-
-                    if game_mode != "normal":
-                        print(f"[rct-agent] Waiting for park load (current screen: {game_mode})...", flush=True)
-                        await asyncio.sleep(3.0)
-                        continue
-
-                    await _prepare_stepped_turn()
-
-                    turn += 1
-                    live_snapshot = _collect_turn_snapshot(client, include_map_overview=(turn == 1))
-                    prompt = _build_turn_prompt(
-                        turn,
-                        bridge_mode,
-                        headless=is_headless,
-                        scenario_name=scenario_name,
-                        step_days=step_days,
-                        live_snapshot=live_snapshot,
-                    )
-                    print(
-                        f"\n[rct-agent] === Turn {turn} (sdk, bridge={bridge_mode}, "
-                        f"date={_format_date(status.get('date'))}, status={last_scenario_status}) ===",
-                        flush=True,
-                    )
-                    turn_t0 = time.monotonic()
-                    response = await agent.chat(prompt)
-                    turn_elapsed = time.monotonic() - turn_t0
-                    raw_report = await response.structured_output()
-                    report: AgentTurnReport | None = None
-                    if raw_report:
-                        report = AgentTurnReport.model_validate(raw_report)
-                        print(f"[rct-agent] Turn {turn} done in {turn_elapsed:.1f}s:", flush=True)
-                        print(report.model_dump_json(indent=2), flush=True)
-                    else:
-                        print(
-                            f"[rct-agent] Turn {turn} done in {turn_elapsed:.1f}s: {await response.text()}", flush=True
-                        )
-
-                    rescue_mode = False
-                    if effective_stop:
-                        try:
-                            post_status = client.call_raw("get_game_status", timeout=3.0)
-                            last_scenario_status = post_status.get("scenario_status", last_scenario_status)
-                            warn_days = post_status.get("park_rating_warning_days") or 0
-                            if warn_days > 0 or (report is not None and 0 < report.park_rating < 750):
-                                rescue_mode = True
-                            terminal = classify_scenario_outcome(last_scenario_status)
-                            if terminal is not None:
-                                final_outcome = terminal
-                                break
-                        except (ConnectionError, OSError, OpenRCT2RpcError):
-                            if headless_session is not None and not headless_session.is_alive():
-                                final_outcome = "process_exited"
-                                break
-
-                    if max_turns is None or turn < max_turns:
-                        wait_outcome, last_scenario_status = await _wait_between_turns(
-                            client=client,
-                            session=headless_session,
-                            interval_seconds=interval_seconds,
-                            step_days=step_days,
-                            game_speed=game_speed,
-                            stop_on_scenario_end=effective_stop,
-                            rescue_mode=rescue_mode,
-                        )
-                        if wait_outcome is not None:
-                            final_outcome = wait_outcome
-                            break
-                        if turn % safe_timelapse_every == 0:
-                            _capture_timelapse_snapshot(turn)
-                else:
-                    if max_turns is not None:
-                        final_outcome = "max_turns"
     except (KeyboardInterrupt, asyncio.CancelledError):
         final_outcome = "interrupted"
         raise
@@ -751,21 +861,22 @@ async def run_realtime_loop(
         summary: HeadlessRunSummary | None = None
         if effective_stop and final_outcome is not None:
             summary = _build_run_summary(
-                client=client,
+                client=active_client,
                 session=headless_session,
                 scenario=scenario,
                 outcome=final_outcome,
                 scenario_status=last_scenario_status,
                 turns=turn,
                 started_at=started_at,
-                save_dir=save_dir,
-                save_results=save_results,
+                save_dir=cfg.save_dir,
+                save_results=cfg.save_results,
                 timelapse_recorder=timelapse_recorder,
             )
             _print_final_banner(summary)
         if timelapse_recorder is not None:
             timelapse_recorder.cleanup()
-        client.close()
+        if owns_client:
+            active_client.close()
 
     return summary
 
@@ -1025,35 +1136,38 @@ def main() -> None:
 
     exit_code = 0
     try:
+        runner_cfg = RunnerConfig(
+            backend=args.backend,
+            host=args.host,
+            port=effective_port,
+            user_data_path=args.user_data_path,
+            interval_seconds=args.interval,
+            max_turns=args.max_turns,
+            vertex=args.vertex,
+            project=args.project,
+            location=args.location,
+            model=args.model,
+            effort=args.effort,
+            conversation_id=args.conversation,
+            rotate_every=args.rotate_every,
+            tool_mode=args.tool_mode,
+            stop_on_scenario_end=args.stop_on_scenario_end or use_headless,
+            step_days=effective_step_days,
+            game_speed=effective_game_speed,
+            save_dir=save_dir,
+            save_results=not args.no_save,
+            timelapse=args.timelapse,
+            timelapse_every=args.timelapse_every,
+            timelapse_fps=args.timelapse_fps,
+            timelapse_zoom=args.timelapse_zoom,
+            timelapse_width=args.timelapse_width,
+            keep_timelapse_frames=args.keep_temp_dir,
+        )
         summary = asyncio.run(
             run_realtime_loop(
-                backend=args.backend,
-                host=args.host,
-                port=effective_port,
-                user_data_path=args.user_data_path,
-                interval_seconds=args.interval,
-                max_turns=args.max_turns,
-                vertex=args.vertex,
-                project=args.project,
-                location=args.location,
-                model=args.model,
-                effort=args.effort,
-                conversation_id=args.conversation,
-                rotate_every=args.rotate_every,
-                tool_mode=args.tool_mode,
-                stop_on_scenario_end=args.stop_on_scenario_end or use_headless,
+                config=runner_cfg,
                 headless_session=headless_session,
                 scenario=resolved_scenario,
-                step_days=effective_step_days,
-                game_speed=effective_game_speed,
-                save_dir=save_dir,
-                save_results=not args.no_save,
-                timelapse=args.timelapse,
-                timelapse_every=args.timelapse_every,
-                timelapse_fps=args.timelapse_fps,
-                timelapse_zoom=args.timelapse_zoom,
-                timelapse_width=args.timelapse_width,
-                keep_timelapse_frames=args.keep_temp_dir,
             )
         )
         if summary is not None:

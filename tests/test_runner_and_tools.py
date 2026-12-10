@@ -11,13 +11,16 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from rct_agent.agy import build_agy_tools
+from rct_agent.agy import AgentTurnReport, build_agy_tools
 from rct_agent.client import AsyncOpenRCT2Client, OpenRCT2Client, OpenRCT2RpcError
 from rct_agent.runner import (
+    RunnerConfig,
+    TurnExecution,
     _build_turn_prompt,
     _collect_turn_snapshot,
     _format_timelapse_label,
     _resolve_backend,
+    run_realtime_loop,
 )
 from rct_agent.timelapse import (
     TimelapseRecorder,
@@ -488,3 +491,118 @@ def test_timelapse_recorder_lifecycle(tmp_path: Path) -> None:
         assert len(recorder.frame_paths) == 1
         # Temporary raw PNG is cleaned up automatically.
         assert not (tmp_path / "frames" / "raw_0000.png").exists()
+
+
+async def test_run_realtime_loop_with_injected_client_and_strategy() -> None:
+    class _FakeBridgeClient:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, Any] | None]] = []
+            self.step_count = 0
+            self.closed = False
+
+        def call_raw(
+            self,
+            method: str,
+            params: dict[str, Any] | None = None,
+            *,
+            timeout: float | None = None,
+        ) -> dict[str, Any]:
+            _ = timeout
+            self.calls.append((method, params))
+            if method == "get_game_status":
+                status = "completed" if self.step_count >= 2 else "inProgress"
+                return {
+                    "game_mode": "normal",
+                    "scenario_status": status,
+                    "bridge": {"mode": "enabled"},
+                    "date": {"year": 1, "month": 0, "day": 1 + self.step_count * 3},
+                }
+            if method == "step_simulation":
+                self.step_count += 1
+                status = "completed" if self.step_count >= 2 else "inProgress"
+                return {
+                    "days_advanced": (params or {}).get("days", 1),
+                    "date": {"year": 1, "month": 0, "day": 1 + self.step_count * 3},
+                    "guests": 250,
+                    "park_rating": 820,
+                    "scenario_status": status,
+                }
+            if method == "get_park_summary":
+                return {
+                    "scenario_name": "Forest Frontiers",
+                    "scenario_status": "completed" if self.step_count >= 2 else "inProgress",
+                    "park_rating": 820,
+                    "guests": 250,
+                    "cash": 5000,
+                    "bank_loan": 0,
+                    "park_value": 10000,
+                    "company_value": 15000,
+                    "num_rides": 5,
+                    "date": {
+                        "year": 1,
+                        "month": 0,
+                        "day": 7,
+                        "ticks_elapsed": 1000,
+                        "months_elapsed": 0,
+                        "month_progress": 500,
+                    },
+                    "objective_progress": {"objective_type": "guestsBy", "summary": "Have 250 guests"},
+                }
+            return {}
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _FakeBackend:
+        name = "fake"
+
+        def __init__(self) -> None:
+            self.prompts: list[str] = []
+
+        async def __aenter__(self) -> _FakeBackend:
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+        def prepare_turn(self, turn: int) -> tuple[bool, str | None, bool]:
+            return (turn == 1), None, (turn == 1)
+
+        async def run_turn(self, prompt: str) -> TurnExecution:
+            self.prompts.append(prompt)
+            # First turn reports rating < 750 to trigger 3-day rescue stepping.
+            rating = 710 if len(self.prompts) == 1 else 840
+            return TurnExecution(
+                report=AgentTurnReport(
+                    park_rating=rating,
+                    cash=5000,
+                    guests=200,
+                    actions_taken=["Built coaster"],
+                    next_priority="Expand",
+                )
+            )
+
+    fake_client = _FakeBridgeClient()
+    fake_backend = _FakeBackend()
+    cfg = RunnerConfig(
+        stop_on_scenario_end=True,
+        step_days=10,
+        game_speed=8,
+        save_results=False,
+    )
+    summary = await run_realtime_loop(
+        config=cfg,
+        client=fake_client,
+        turn_backend=fake_backend,
+    )
+    assert summary is not None
+    assert summary.outcome == "won"
+    assert summary.turns == 2
+    assert len(fake_backend.prompts) == 2
+    assert not fake_client.closed  # Caller owns injected client.
+    step_calls = [params for method, params in fake_client.calls if method == "step_simulation"]
+    assert len(step_calls) == 2
+    # Turn 1 had rating 710 (<750), so rescue mode clamped step_days to 3.
+    assert step_calls[0] is not None and step_calls[0]["days"] == 3
+    # Turn 2 had rating 840, so normal cadence used 10 days.
+    assert step_calls[1] is not None and step_calls[1]["days"] == 10
