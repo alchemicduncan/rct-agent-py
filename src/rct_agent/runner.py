@@ -26,12 +26,11 @@ from .scenarios import (
     HeadlessOpenRCT2Session,
     ScenarioInfo,
     ScenarioResolutionError,
-    TimelapseRecorder,
     discover_scenarios,
-    render_park_screenshot,
     resolve_scenario,
     slugify,
 )
+from .timelapse import TimelapseRecorder, render_park_screenshot
 
 BackendKind = Literal["auto", "agy-cli", "sdk"]
 NON_TERMINAL_OBJECTIVES = {"haveFun", "buildTheBest", "none"}

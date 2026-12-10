@@ -19,7 +19,7 @@ from rct_agent.runner import (
     _format_timelapse_label,
     _resolve_backend,
 )
-from rct_agent.scenarios import (
+from rct_agent.timelapse import (
     TimelapseRecorder,
     annotate_timelapse_frame,
     build_timelapse_gif,
@@ -437,7 +437,7 @@ def test_timelapse_label_and_gif_helpers(tmp_path: Path) -> None:
     src_png = tmp_path / "raw.png"
     src_png.write_bytes(b"\x89PNG\r\n\x1a\nfake")
     out_png = tmp_path / "styled.png"
-    with patch("rct_agent.scenarios.find_magick_bin", return_value=None):
+    with patch("rct_agent.timelapse.find_magick_bin", return_value=None):
         assert annotate_timelapse_frame(src_png, out_png, label="Turn 1") == out_png
         assert out_png.read_bytes() == src_png.read_bytes()
         assert build_timelapse_gif([out_png], tmp_path / "out.gif") is None
@@ -456,7 +456,7 @@ def test_timelapse_label_and_gif_helpers(tmp_path: Path) -> None:
         return res
 
     with (
-        patch("rct_agent.scenarios.find_magick_bin", return_value=Path("/usr/bin/magick")),
+        patch("rct_agent.timelapse.find_magick_bin", return_value=Path("/usr/bin/magick")),
         patch("subprocess.run", side_effect=_fake_magick) as mock_run,
     ):
         built = build_timelapse_gif([f0, f1], out_gif, fps=5.0, final_hold_ms=2500)
@@ -479,8 +479,8 @@ def test_timelapse_recorder_lifecycle(tmp_path: Path) -> None:
         return out
 
     with (
-        patch("rct_agent.scenarios.render_park_screenshot", side_effect=_fake_render),
-        patch("rct_agent.scenarios.find_magick_bin", return_value=None),
+        patch("rct_agent.timelapse.render_park_screenshot", side_effect=_fake_render),
+        patch("rct_agent.timelapse.find_magick_bin", return_value=None),
     ):
         frame = recorder.capture_from_park_file(park_file, label="Harmonic Hills | Start")
         assert frame is not None
