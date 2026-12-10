@@ -26,6 +26,7 @@ from .scenarios import (
     HeadlessOpenRCT2Session,
     ScenarioInfo,
     ScenarioResolutionError,
+    TimelapseRecorder,
     discover_scenarios,
     render_park_screenshot,
     resolve_scenario,
@@ -572,6 +573,31 @@ def _format_date(date_info: GameDateInfo | dict[str, Any] | None) -> str:
     return f"Year {year}, {m_str} {day}"
 
 
+def _format_timelapse_label(
+    scenario_name: str,
+    turn: int,
+    park_data: dict[str, Any] | None,
+    *,
+    suffix: str = "",
+) -> str:
+    data = park_data or {}
+    date_str = _format_date(data.get("date"))
+    guests = data.get("guests")
+    rating = data.get("park_rating")
+    rides = data.get("num_rides")
+    turn_label = "Start" if turn == 0 else f"Turn {turn}"
+    parts = [scenario_name, turn_label, date_str]
+    if guests is not None:
+        parts.append(f"Guests: {guests}")
+    if rating is not None:
+        parts.append(f"Rating: {rating}")
+    if rides is not None:
+        parts.append(f"Rides: {rides}")
+    if suffix:
+        parts.append(suffix)
+    return "  |  ".join(parts)
+
+
 def _build_run_summary(
     *,
     client: OpenRCT2Client,
@@ -583,6 +609,7 @@ def _build_run_summary(
     started_at: float,
     save_dir: Path | None,
     save_results: bool,
+    timelapse_recorder: TimelapseRecorder | None = None,
 ) -> HeadlessRunSummary:
     elapsed = round(time.monotonic() - started_at, 2)
     park_data: dict[str, Any] = {}
@@ -601,6 +628,7 @@ def _build_run_summary(
 
     save_path_str: str | None = None
     screenshot_path_str: str | None = None
+    timelapse_gif_path_str: str | None = None
     report_path_str: str | None = None
     if save_results and save_dir is not None:
         stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
@@ -612,6 +640,13 @@ def _build_run_summary(
                 rendered = render_park_screenshot(exported, save_dir / f"{stem}-overview.png")
                 if rendered is not None:
                     screenshot_path_str = str(rendered)
+                if timelapse_recorder is not None:
+                    final_suffix = "WON!" if outcome == "won" else outcome.upper()
+                    final_label = _format_timelapse_label(sc_name, turns, park_data, suffix=final_suffix)
+                    timelapse_recorder.capture_from_park_file(exported, label=final_label)
+                    gif_path = timelapse_recorder.compile_gif(save_dir / f"{stem}-timelapse.gif")
+                    if gif_path is not None:
+                        timelapse_gif_path_str = str(gif_path)
 
         summary = HeadlessRunSummary(
             scenario_name=sc_name,
@@ -632,6 +667,7 @@ def _build_run_summary(
             num_rides=park_data.get("num_rides"),
             save_path=save_path_str,
             screenshot_path=screenshot_path_str,
+            timelapse_gif_path=timelapse_gif_path_str,
         )
         save_dir.mkdir(parents=True, exist_ok=True)
         report_path = save_dir / f"{stem}.json"
@@ -696,6 +732,8 @@ def _print_final_banner(summary: HeadlessRunSummary) -> None:
         print(f"  Saved Park   : {summary.save_path}", flush=True)
     if summary.screenshot_path:
         print(f"  Overview PNG : {summary.screenshot_path}", flush=True)
+    if summary.timelapse_gif_path:
+        print(f"  Timelapse GIF: {summary.timelapse_gif_path}", flush=True)
     if summary.report_path:
         print(f"  JSON Report  : {summary.report_path}", flush=True)
     print("=" * 68 + "\n", flush=True)
@@ -794,6 +832,12 @@ async def run_realtime_loop(
     game_speed: int = 2,
     save_dir: Path | None = None,
     save_results: bool = True,
+    timelapse: bool = False,
+    timelapse_every: int = 1,
+    timelapse_fps: float = 5.0,
+    timelapse_zoom: int = 2,
+    timelapse_width: int = 1200,
+    keep_timelapse_frames: bool = False,
 ) -> HeadlessRunSummary | None:
     _load_dotenv_if_present()
     chosen = _resolve_backend(backend, vertex)
@@ -829,6 +873,43 @@ async def run_realtime_loop(
     final_outcome: Literal["won", "lost", "max_turns", "interrupted", "process_exited"] | None = None
     last_scenario_status = "inProgress"
     scenario_name = scenario.name if scenario else None
+    timelapse_recorder: TimelapseRecorder | None = None
+    safe_timelapse_every = max(1, timelapse_every)
+    if timelapse and is_headless and save_results:
+        frames_dir = (
+            (headless_session.temp_dir / "timelapse_frames")
+            if headless_session is not None and headless_session.temp_dir is not None
+            else None
+        )
+        timelapse_recorder = TimelapseRecorder(
+            frames_dir=frames_dir,
+            zoom=timelapse_zoom,
+            max_width=timelapse_width,
+            fps=timelapse_fps,
+            keep_frames=keep_timelapse_frames,
+        )
+        print(
+            f"[rct-agent] Timelapse recording enabled (every {safe_timelapse_every} turn(s), "
+            f"zoom={timelapse_zoom}, {timelapse_fps:.1f} fps, width<={timelapse_width}px)",
+            flush=True,
+        )
+
+    def _capture_timelapse_snapshot(frame_turn: int, park_data: dict[str, Any] | None = None) -> None:
+        if timelapse_recorder is None or headless_session is None or not headless_session.is_alive():
+            return
+        data = park_data
+        if data is None:
+            try:
+                data = client.call_raw("get_park_summary", timeout=4.0)
+            except Exception:
+                data = {}
+        label = _format_timelapse_label(scenario_name or "OpenRCT2 Park", frame_turn, data)
+        captured = timelapse_recorder.capture_live(client, headless_session, label=label)
+        if captured is not None:
+            print(
+                f"[rct-agent] Captured timelapse frame #{len(timelapse_recorder.frame_paths)} ({label})",
+                flush=True,
+            )
 
     if is_headless:
         try:
@@ -850,6 +931,7 @@ async def run_realtime_loop(
                     "use --max-turns or Ctrl-C to stop.",
                     flush=True,
                 )
+            _capture_timelapse_snapshot(0, init_park)
         except Exception as exc:
             print(f"[rct-agent] Warning: could not read initial park summary ({exc})", flush=True)
 
@@ -990,6 +1072,8 @@ async def run_realtime_loop(
                     if wait_outcome is not None:
                         final_outcome = wait_outcome
                         break
+                    if turn % safe_timelapse_every == 0:
+                        _capture_timelapse_snapshot(turn)
             else:
                 if max_turns is not None:
                     final_outcome = "max_turns"
@@ -1125,6 +1209,8 @@ async def run_realtime_loop(
                         if wait_outcome is not None:
                             final_outcome = wait_outcome
                             break
+                        if turn % safe_timelapse_every == 0:
+                            _capture_timelapse_snapshot(turn)
                 else:
                     if max_turns is not None:
                         final_outcome = "max_turns"
@@ -1144,8 +1230,11 @@ async def run_realtime_loop(
                 started_at=started_at,
                 save_dir=save_dir,
                 save_results=save_results,
+                timelapse_recorder=timelapse_recorder,
             )
             _print_final_banner(summary)
+        if timelapse_recorder is not None:
+            timelapse_recorder.cleanup()
         client.close()
 
     return summary
@@ -1262,6 +1351,35 @@ def main() -> None:
         "--stop-on-scenario-end",
         action="store_true",
         help="Stop automatically when scenario status becomes 'completed' or 'failed' (always enabled in --headless)",
+    )
+    headless_group.add_argument(
+        "--timelapse",
+        action="store_true",
+        help="Capture OpenRCT2 overview frames throughout the headless run and compile an animated GIF",
+    )
+    headless_group.add_argument(
+        "--timelapse-every",
+        type=int,
+        default=1,
+        help="Capture a timelapse frame every N turns when --timelapse is enabled (default: 1)",
+    )
+    headless_group.add_argument(
+        "--timelapse-fps",
+        type=float,
+        default=5.0,
+        help="Output GIF framerate in frames per second when --timelapse is enabled (default: 5.0)",
+    )
+    headless_group.add_argument(
+        "--timelapse-zoom",
+        type=int,
+        default=2,
+        help="OpenRCT2 giant screenshot zoom level for timelapse frames (0=closest .. 3=farthest, default: 2)",
+    )
+    headless_group.add_argument(
+        "--timelapse-width",
+        type=int,
+        default=1200,
+        help="Maximum timelapse frame width in pixels (default: 1200)",
     )
 
     # Agent & Bridge options
@@ -1400,6 +1518,12 @@ def main() -> None:
                 game_speed=effective_game_speed,
                 save_dir=save_dir,
                 save_results=not args.no_save,
+                timelapse=args.timelapse,
+                timelapse_every=args.timelapse_every,
+                timelapse_fps=args.timelapse_fps,
+                timelapse_zoom=args.timelapse_zoom,
+                timelapse_width=args.timelapse_width,
+                keep_timelapse_frames=args.keep_temp_dir,
             )
         )
         if summary is not None:

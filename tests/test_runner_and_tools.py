@@ -5,14 +5,25 @@ import json
 import socket
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from rct_agent.agy import build_agy_tools
 from rct_agent.client import AsyncOpenRCT2Client, OpenRCT2Client, OpenRCT2RpcError
-from rct_agent.runner import _build_turn_prompt, _collect_turn_snapshot, _resolve_backend
+from rct_agent.runner import (
+    _build_turn_prompt,
+    _collect_turn_snapshot,
+    _format_timelapse_label,
+    _resolve_backend,
+)
+from rct_agent.scenarios import (
+    TimelapseRecorder,
+    annotate_timelapse_frame,
+    build_timelapse_gif,
+)
 
 
 class _RecordingMockBridge:
@@ -398,3 +409,82 @@ def test_build_turn_prompt_variants_and_backend_resolution() -> None:
         patch("shutil.which", return_value="/usr/bin/agy"),
     ):
         assert _resolve_backend("auto", vertex=False) == "agy-cli"
+
+
+def test_timelapse_label_and_gif_helpers(tmp_path: Path) -> None:
+    start_label = _format_timelapse_label(
+        "Harmonic Hills",
+        0,
+        {"date": {"year": 1, "month": 0, "day": 1}, "guests": 0, "park_rating": 0, "num_rides": 0},
+    )
+    assert start_label == "Harmonic Hills  |  Start  |  Year 1, Mar 1  |  Guests: 0  |  Rating: 0  |  Rides: 0"
+
+    win_label = _format_timelapse_label(
+        "Harmonic Hills",
+        74,
+        {"date": {"year": 4, "month": 0, "day": 1}, "guests": 1416, "park_rating": 892, "num_rides": 24},
+        suffix="WON!",
+    )
+    assert "Turn 74" in win_label
+    assert "Guests: 1416" in win_label
+    assert win_label.endswith("WON!")
+
+    # Missing inputs fail gracefully without raising.
+    assert annotate_timelapse_frame(tmp_path / "missing.png", tmp_path / "out.png") is None
+    assert build_timelapse_gif([], tmp_path / "empty.gif") is None
+
+    # Fallback copy when ImageMagick is unavailable.
+    src_png = tmp_path / "raw.png"
+    src_png.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    out_png = tmp_path / "styled.png"
+    with patch("rct_agent.scenarios.find_magick_bin", return_value=None):
+        assert annotate_timelapse_frame(src_png, out_png, label="Turn 1") == out_png
+        assert out_png.read_bytes() == src_png.read_bytes()
+        assert build_timelapse_gif([out_png], tmp_path / "out.gif") is None
+
+    # Verify GIF assembly command passes frame delay and final-frame hold delay cleanly.
+    f0 = tmp_path / "f0.png"
+    f1 = tmp_path / "f1.png"
+    f0.write_bytes(b"\x89PNG\r\n\x1a\n0")
+    f1.write_bytes(b"\x89PNG\r\n\x1a\n1")
+    out_gif = tmp_path / "park-timelapse.gif"
+
+    def _fake_magick(cmd: list[str], **_kwargs: Any) -> MagicMock:
+        Path(cmd[-1]).write_bytes(b"GIF89a...")
+        res = MagicMock()
+        res.returncode = 0
+        return res
+
+    with (
+        patch("rct_agent.scenarios.find_magick_bin", return_value=Path("/usr/bin/magick")),
+        patch("subprocess.run", side_effect=_fake_magick) as mock_run,
+    ):
+        built = build_timelapse_gif([f0, f1], out_gif, fps=5.0, final_hold_ms=2500)
+        assert built == out_gif
+        cmd = mock_run.call_args.args[0]
+        assert "-delay" in cmd
+        assert "20" in cmd
+        assert "250" in cmd
+        assert str(f0) in cmd
+        assert str(f1) in cmd
+
+
+def test_timelapse_recorder_lifecycle(tmp_path: Path) -> None:
+    park_file = tmp_path / "snap.park"
+    park_file.write_bytes(b"ORCA")
+    recorder = TimelapseRecorder(frames_dir=tmp_path / "frames", zoom=2, fps=6.0)
+
+    def _fake_render(_park: Path, out: Path, **_kwargs: Any) -> Path:
+        out.write_bytes(b"\x89PNG\r\n\x1a\nframe")
+        return out
+
+    with (
+        patch("rct_agent.scenarios.render_park_screenshot", side_effect=_fake_render),
+        patch("rct_agent.scenarios.find_magick_bin", return_value=None),
+    ):
+        frame = recorder.capture_from_park_file(park_file, label="Harmonic Hills | Start")
+        assert frame is not None
+        assert frame.is_file()
+        assert len(recorder.frame_paths) == 1
+        # Temporary raw PNG is cleaned up automatically.
+        assert not (tmp_path / "frames" / "raw_0000.png").exists()

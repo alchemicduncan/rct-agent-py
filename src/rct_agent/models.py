@@ -715,6 +715,7 @@ class HeadlessRunSummary(BridgeModel):
     num_rides: int | None = None
     save_path: str | None = None
     screenshot_path: str | None = None
+    timelapse_gif_path: str | None = None
     report_path: str | None = None
 
 
