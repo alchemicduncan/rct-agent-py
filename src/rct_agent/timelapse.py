@@ -6,15 +6,25 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
-from .client import OpenRCT2Client
+
+class RawRpcClient(Protocol):
+    """Minimal raw JSON-RPC capability needed by snapshot collectors, exporters, and reporters."""
+
+    def call_raw(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]: ...
 
 
 class ParkSaveExporter(Protocol):
     """Minimal session capability needed to export a temporary `.park` snapshot."""
 
-    def export_save(self, client: OpenRCT2Client, save_dir: Path, filename_stem: str) -> Path | None: ...
+    def export_save(self, client: RawRpcClient, save_dir: Path, filename_stem: str) -> Path | None: ...
 
 
 def _workspace_roots() -> list[Path]:
@@ -265,7 +275,7 @@ class TimelapseRecorder:
 
     def capture_live(
         self,
-        client: OpenRCT2Client,
+        client: RawRpcClient,
         session: ParkSaveExporter,
         *,
         label: str = "",

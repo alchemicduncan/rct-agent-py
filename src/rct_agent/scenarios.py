@@ -625,7 +625,7 @@ class HeadlessOpenRCT2Session:
     def is_alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
-    def export_save(self, client: OpenRCT2Client, save_dir: Path, filename_stem: str) -> Path | None:
+    def export_save(self, client: RawRpcClient, save_dir: Path, filename_stem: str) -> Path | None:
         """Save the current park inside OpenRCT2 and copy the resulting `.park` file to `save_dir`."""
         if not self.temp_dir or not self.is_alive():
             return None
@@ -681,6 +681,7 @@ class HeadlessOpenRCT2Session:
 
 from .timelapse import (  # noqa: E402
     ParkSaveExporter,
+    RawRpcClient,
     TimelapseRecorder,
     annotate_timelapse_frame,
     build_timelapse_gif,
